@@ -1,0 +1,2 @@
+katcloud>=0.16
+python-dotenv>=1.0

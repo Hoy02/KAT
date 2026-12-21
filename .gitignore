@@ -1,0 +1,10 @@
+.env
+.venv/
+dist/
+build/
+*.spec
+*.exe
+*.zip
+last_call.json
+transcripts/
+__pycache__/
