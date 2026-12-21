@@ -8,3 +8,4 @@ build/
 last_call.json
 transcripts/
 __pycache__/
+*.bat

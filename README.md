@@ -40,12 +40,6 @@ python call.py --fetch         # 마지막 통화의 대화 기록을 다시 가
 - `ALLOWED_TEST_NUMBERS`에 없는 번호로는 걸지 않습니다.
 - 발신 전에 y/N으로 한 번 더 확인합니다 (통화료 발생).
 
-## 실행 파일(.exe) 만들기 (Windows)
-
-`build_exe.bat`을 더블클릭하면 `KATCall.exe`가 생성됩니다. `call.py`를 수정한 뒤에는 다시 실행하세요.
-
-- `.env`는 exe에 포함되지 않습니다. `KATCall.exe`와 같은 폴더에 두세요.
-
 ## 시나리오 바꾸기
 
 `call.py` 상단의 `PROMPT`(상담원 지시문)와 `GREETING`(첫 마디)을 수정하면 됩니다.
