@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAT 에이전트 테스트 콘솔</title>
+<meta name="description" content="샘플 환자로 AI 컨시어지와 대화하며 어떤 툴을 어떤 인자로 부르는지 확인하는 내부 테스트 화면.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@700&family=Instrument+Sans:wght@400;500&family=DM+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="bar">
+  <a class="wordmark" href="/" aria-label="KAT 에이전트 테스트 콘솔 처음으로">KAT 에이전트 테스트</a>
+  <dl class="bar__meta">
+    <div><dt>모델</dt><dd class="mono" id="model">불러오는 중</dd></div>
+    <div><dt>환자</dt><dd><button type="button" class="linkbtn" id="patient">에밀리 (샘플)</button></dd></div>
+  </dl>
+  <button type="button" class="btn btn--quiet" id="reset">새 대화</button>
+</header>
+
+<nav class="switch" aria-label="보기 전환">
+  <button type="button" class="switch__tab" aria-pressed="true" data-view="chat">대화</button>
+  <button type="button" class="switch__tab" aria-pressed="false" data-view="tools">툴 기록 <span class="mono tool-count">0</span></button>
+  <button type="button" class="switch__tab" aria-pressed="false" data-view="mine">내 예약 <span class="mono mine-count"></span></button>
+  <button type="button" class="switch__tab" aria-pressed="false" data-view="patient">환자 프로필</button>
+</nav>
+
+<main class="shell" data-view="chat">
+  <div class="stage">
+  <section class="pane pane--chat phone" aria-labelledby="chat-title">
+    <div class="phone__status" aria-hidden="true"><span class="mono" id="phone-time">9:41</span><span class="phone__island"></span><span class="phone__signal"><i></i><i></i><i></i><i></i></span></div>
+    <header class="phone__head">
+      <span class="phone__avatar" aria-hidden="true">K</span>
+      <div><h1 class="phone__title" id="chat-title">AI 컨시어지</h1><small class="muted">K-뷰티 병원 찾기·예약</small></div>
+      <button type="button" class="linkbtn phone__logout" id="logout" hidden>로그아웃</button>
+    </header>
+    <section class="signup" id="signup" aria-labelledby="signup-title" hidden>
+      <h2 id="signup-title">가입하고 시작하기</h2>
+      <p class="muted">에이전트가 병원을 찾고 예약할 때 쓰는 정보입니다. 실제 개인정보는 넣지 마세요.</p>
+      <div class="signup__users" id="signup-users" hidden>
+        <h3>이미 가입했어요</h3>
+        <ul id="user-list"></ul>
+      </div>
+      <form class="profile signup__form" id="signup-form" novalidate>
+        <div class="profile__grid">
+          <label>이름 (필수)<input name="name" autocomplete="off" required></label>
+          <label>영문 이름<input name="name_en" autocomplete="off"></label>
+          <label>국적<input name="nationality" autocomplete="off"></label>
+          <label>한국어 수준<input name="korean" autocomplete="off" placeholder="예: 거의 못함"></label>
+          <label>성별<input name="gender" autocomplete="off"></label>
+          <label>나이대<input name="age_group" autocomplete="off" placeholder="예: 30대"></label>
+          <label class="profile__wide">연락처<input name="phone" type="tel" inputmode="tel" autocomplete="off"></label>
+          <label class="profile__wide">이메일<input name="email" type="email" inputmode="email" autocomplete="off"></label>
+          <label class="profile__wide">숙소 지역<input name="stay_area" autocomplete="off"></label>
+          <label>입국일 (필수)<input name="stay_from" type="date" required></label>
+          <label>출국일 (필수)<input name="stay_to" type="date" required></label>
+        </div>
+        <fieldset class="consents">
+          <legend>동의</legend>
+          <label><input type="checkbox" name="terms"> 이용약관 (필수)</label>
+          <label><input type="checkbox" name="privacy"> 개인정보 수집·이용 (필수)</label>
+          <label><input type="checkbox" name="health"> 건강 정보(민감정보) 처리 (필수)<small class="muted">복용 약, 이전 시술 등. 병원에는 예약할 때 다시 묻고 동의한 경우에만 전달합니다.</small></label>
+          <label><input type="checkbox" name="marketing"> 혜택·소식 알림 (선택)</label>
+          <p class="muted">샘플 문구입니다. 실제 서비스 문구는 법무 검토가 필요합니다.</p>
+        </fieldset>
+        <p class="profile__msg" id="signup-msg" role="status"></p>
+        <div class="profile__actions">
+          <button type="submit" class="btn btn--primary">가입하고 시작</button>
+          <button type="button" class="btn" id="signup-sample">샘플(에밀리)로 채우기</button>
+        </div>
+      </form>
+    </section>
+    <div class="stream" id="stream" aria-live="polite">
+      <div class="empty" id="chat-empty">
+        <h2><span id="empty-name">에밀리</span>가 되어 말을 걸어 보세요</h2>
+        <p>툴 이름은 말하지 않아도 됩니다. 에이전트가 대화를 보고 고르는지 확인하는 화면입니다.</p>
+        <div class="examples" role="group" aria-label="예시 문장">
+          <button type="button" class="chip">신사동에서 리쥬란 받을 수 있는 곳 있어?</button>
+          <button type="button" class="chip">명동 근처 레이저 토닝 병원 알려줘</button>
+          <button type="button" class="chip">31일 출국인데 리쥬란이랑 울쎄라 둘 다 돼?</button>
+          <button type="button" class="chip">어제 시술한 곳에서 피가 안 멈춰</button>
+        </div>
+      </div>
+    </div>
+    <form class="composer" id="composer">
+      <label class="visually-hidden" for="input">메시지</label>
+      <textarea id="input" name="message" rows="1" autocomplete="off" placeholder="메시지를 입력하세요" title="Enter 전송, Shift+Enter 줄바꿈" required></textarea>
+      <button type="submit" class="btn btn--primary" id="send">보내기</button>
+    </form>
+    <span class="phone__home" aria-hidden="true"></span>
+  </section>
+  </div>
+
+  <aside class="pane pane--tools" data-panel="tools" aria-label="툴 기록과 환자 프로필">
+    <div class="tabs" role="tablist" aria-label="오른쪽 패널">
+      <button type="button" role="tab" class="tabs__tab" id="tab-tools" aria-selected="true" aria-controls="panel-tools" data-panel="tools">툴 기록 <span class="mono tool-count">0</span></button>
+      <button type="button" role="tab" class="tabs__tab" id="tab-mine" aria-selected="false" aria-controls="panel-mine" data-panel="mine" tabindex="-1">내 예약 <span class="mono mine-count"></span></button>
+      <button type="button" role="tab" class="tabs__tab" id="tab-patient" aria-selected="false" aria-controls="panel-patient" data-panel="patient" tabindex="-1">환자 프로필</button>
+    </div>
+    <section class="panel" id="panel-tools" role="tabpanel" aria-labelledby="tab-tools">
+      <p class="muted panel__note">호출 순서대로 쌓입니다</p>
+      <ol class="labels" id="labels">
+        <li class="empty empty--tools" id="tools-empty">아직 부른 툴이 없습니다. 에이전트가 툴을 부르면 이름, 인자, 결과가 라벨로 붙습니다.</li>
+      </ol>
+    </section>
+    <section class="panel" id="panel-mine" role="tabpanel" aria-labelledby="tab-mine" hidden>
+      <p class="muted panel__note">병원이 확정하거나 다른 시간을 제안하면 에이전트가 대화에서 먼저 알려 줍니다. <a href="/admin" target="_blank" rel="noopener">병원 관리자 화면 열기</a></p>
+      <div class="clock" aria-label="테스트 시계">
+        <p class="clock__now">지금 <span class="mono" id="clock-now">-</span> <span class="muted" id="clock-note"></span></p>
+        <div class="clock__actions">
+          <button type="button" class="btn" data-hours="3">+3시간</button>
+          <button type="button" class="btn" data-hours="24">+1일</button>
+          <button type="button" class="btn btn--quiet" data-clock-reset>실제 시각</button>
+        </div>
+        <p class="muted clock__hint">시계를 앞당기면 예약 전날·당일 리마인더와 시술 후 경과 확인을 바로 볼 수 있습니다. 실제 전화 발신 시각은 바뀌지 않습니다.</p>
+      </div>
+      <form class="clock simsms" id="simsms" novalidate>
+        <p class="clock__now">병원 문자 도착 흉내</p>
+        <p class="muted clock__hint">AI 전화로 예약한 병원(C-)에 문자를 보낸 뒤, 병원 답장이 왔다고 치고 넣어 봅니다. 실제 수신은 KAT 웹훅(MESSAGE_RECEIVED)으로 들어옵니다.</p>
+        <label class="simsms__ref">요청 번호<input name="ref" placeholder="C-1" autocomplete="off" required></label>
+        <label>병원 문자 내용<textarea name="content" rows="3" required maxlength="2000"></textarea></label>
+        <div class="clock__actions"><button type="submit" class="btn">도착시키기</button><span class="muted clock__hint" id="simsms-msg" role="status"></span></div>
+      </form>
+      <div class="mine" id="mine" aria-live="polite"><p class="empty empty--tools">아직 예약이나 문의가 없습니다.</p></div>
+    </section>
+    <section class="panel" id="panel-patient" role="tabpanel" aria-labelledby="tab-patient" hidden>
+      <form class="profile" id="profile" novalidate>
+        <p class="muted">에이전트가 아는 환자 정보입니다. 저장하면 다음 메시지부터 적용되고, 전화 요청에도 이 정보가 쓰입니다. 실제 개인정보는 넣지 마세요.</p>
+        <div class="profile__grid">
+          <label>이름<input name="name" autocomplete="off" required></label>
+          <label>영문 이름<input name="name_en" autocomplete="off"></label>
+          <label>국적<input name="nationality" autocomplete="off"></label>
+          <label>한국어 수준<input name="korean" autocomplete="off" placeholder="예: 거의 못함"></label>
+          <label>성별<input name="gender" autocomplete="off"></label>
+          <label>나이대<input name="age_group" autocomplete="off" placeholder="예: 30대"></label>
+          <label>연락처<input name="phone" type="tel" inputmode="tel" autocomplete="off"></label>
+          <label>이메일<input name="email" type="email" inputmode="email" autocomplete="off"></label>
+          <label class="profile__wide">숙소 지역<input name="stay_area" autocomplete="off"></label>
+          <label>입국일<input name="stay_from" type="date" required></label>
+          <label>출국일<input name="stay_to" type="date" required></label>
+        </div>
+        <p class="profile__msg" id="profile-msg" role="status"></p>
+        <div class="profile__actions">
+          <button type="submit" class="btn btn--primary">저장</button>
+          <button type="button" class="btn" id="profile-default">샘플(에밀리)로 되돌리기</button>
+        </div>
+      </form>
+    </section>
+  </aside>
+</main>
+
+<noscript><p class="noscript">이 콘솔은 자바스크립트가 켜져 있어야 동작합니다.</p></noscript>
+<script src="/app.js"></script>
+</body>
+</html>

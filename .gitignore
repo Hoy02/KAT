@@ -9,3 +9,6 @@ last_call.json
 transcripts/
 __pycache__/
 *.bat
+*.db
+agent_logs/
+.hallmark/shots/

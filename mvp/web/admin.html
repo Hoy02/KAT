@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAT 병원 관리자</title>
+<meta name="description" content="파트너 병원이 외국인 예약 요청을 확정하고, 예약 가능 시간과 병원 정보를 관리하는 화면.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@700&family=Instrument+Sans:wght@400;500&family=DM+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body class="admin">
+<header class="bar">
+  <a class="wordmark" href="/admin" aria-label="KAT 병원 관리자 처음으로">KAT 병원 관리자</a>
+  <label class="hospital-pick">
+    <span class="visually-hidden">병원 선택</span>
+    <select id="hospital"></select>
+  </label>
+  <a class="bar__link" href="/">환자 테스트 콘솔</a>
+</header>
+
+<nav class="tabs tabs--page" role="tablist" aria-label="관리 메뉴">
+  <button type="button" role="tab" class="tabs__tab" id="tab-bookings" aria-controls="dash" data-tab="bookings">대시보드</button>
+  <button type="button" role="tab" class="tabs__tab" id="tab-profile" aria-controls="panel-profile" data-tab="profile">병원 정보</button>
+</nav>
+
+<main class="admin-main">
+  <div class="dash" id="dash" role="tabpanel" aria-labelledby="tab-bookings">
+  <h1 class="dash__title">예약 현황</h1>
+  <dl class="stats" aria-label="예약 현황 요약">
+    <div class="stat stat--lead"><dt>확인 대기</dt><dd class="mono" id="count-requested">-</dd></div>
+    <div class="stat"><dt>확정된 예약</dt><dd class="mono" id="stat-confirmed">-</dd></div>
+    <div class="stat"><dt>선택한 날 빈 시간</dt><dd class="mono" id="stat-open">-</dd></div>
+    <div class="stat"><dt>새 알림</dt><dd class="mono" id="count-unread">-</dd></div>
+    <div class="stat"><dt>빈자리 대기</dt><dd class="mono" id="stat-wait">-</dd></div>
+  </dl>
+
+  <!-- 예약 요청 -->
+  <section id="panel-bookings" class="panel-page dash__main" aria-labelledby="bookings-title">
+    <div class="panel-page__head">
+      <div>
+        <h2 id="bookings-title">외국인 예약 요청</h2>
+        <p class="muted">AI 컨시어지가 보낸 요청입니다. 확정은 병원이 합니다.</p>
+      </div>
+      <div class="segmented" role="group" aria-label="상태로 거르기">
+        <button type="button" class="segmented__btn" data-filter="requested" aria-pressed="true">확인 대기</button>
+        <button type="button" class="segmented__btn" data-filter="confirmed" aria-pressed="false">확정</button>
+        <button type="button" class="segmented__btn" data-filter="all" aria-pressed="false">전체</button>
+      </div>
+    </div>
+    <div id="bookings" aria-live="polite"><p class="state">불러오는 중</p></div>
+  </section>
+
+  <div class="dash__side">
+  <!-- 예약 가능 시간 -->
+  <section id="panel-slots" class="panel-page side-panel" aria-labelledby="slots-title">
+    <div class="side-panel__head">
+      <h2 id="slots-title">예약 가능 시간</h2>
+      <div class="daypick">
+        <button type="button" class="btn" id="day-prev" aria-label="전날">전날</button>
+        <label><span class="visually-hidden">날짜</span><input type="date" id="day" class="field"></label>
+        <button type="button" class="btn" id="day-next" aria-label="다음 날">다음 날</button>
+      </div>
+    </div>
+    <p class="muted">시간을 눌러 열고 닫습니다. 매일 반복되는 기본 시간은 병원 정보에서 바꿉니다.</p>
+    <div class="slots" id="slots" role="group" aria-label="시간별 상태"><p class="state">불러오는 중</p></div>
+    <p class="legend"><span class="key key--open">예약 가능</span><span class="key key--closed">닫음</span><span class="key key--booked">예약 있음</span></p>
+    <form class="addtime" id="addtime">
+      <label>이날만 시간 추가<input type="time" id="newtime" required step="1800"></label>
+      <button type="submit" class="btn">추가</button>
+    </form>
+  </section>
+
+  <!-- 알림과 대기 -->
+  <section id="panel-inbox" class="panel-page side-panel" aria-labelledby="inbox-title">
+    <div class="side-panel__head">
+      <h2 id="inbox-title">환자 알림</h2>
+      <button type="button" class="btn btn--quiet" id="read-all">모두 읽음</button>
+    </div>
+    <p class="muted">방문 당일 지각·도착 알림입니다.</p>
+    <div id="notices"><p class="state">불러오는 중</p></div>
+    <h2 class="subhead">빈자리 대기</h2>
+    <div id="waitlist"><p class="state">불러오는 중</p></div>
+  </section>
+  </div>
+  </div>
+
+  <!-- 병원 정보 -->
+  <section id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" class="panel-page" hidden>
+    <form id="profile" class="pform" novalidate>
+      <div class="panel-page__head">
+        <div>
+          <h2>병원 정보</h2>
+          <p class="muted">AI 컨시어지가 환자에게 그대로 안내하는 정보입니다. 가격과 의료진 표시는 의료광고 기준을 지켜 주세요.</p>
+        </div>
+        <button type="submit" class="btn btn--primary">저장</button>
+      </div>
+      <p class="pform__msg" id="profile-msg" role="status"></p>
+
+      <fieldset>
+        <legend>시술과 가격</legend>
+        <table class="grid-table">
+          <thead><tr><th scope="col">시술</th><th scope="col">가격 안내</th><th scope="col">유의사항</th><th scope="col"><span class="visually-hidden">삭제</span></th></tr></thead>
+          <tbody id="rows-procedures"></tbody>
+        </table>
+        <button type="button" class="btn btn--quiet" data-add="procedures">시술 추가</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>의료진</legend>
+        <table class="grid-table">
+          <thead><tr><th scope="col">이름</th><th scope="col">담당 시술 (쉼표로 구분)</th><th scope="col">경력</th><th scope="col"><span class="visually-hidden">삭제</span></th></tr></thead>
+          <tbody id="rows-doctors"></tbody>
+        </table>
+        <button type="button" class="btn btn--quiet" data-add="doctors">의료진 추가</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>예약 전 사전 질문</legend>
+        <p class="muted">AI 가 예약 전에 환자에게 묻습니다. 추가 사항은 답하지 않아도 예약할 수 있습니다. 건강 정보는 민감정보로 표시하면 별도 동의를 받은 뒤에만 받습니다.</p>
+        <table class="grid-table">
+          <thead><tr><th scope="col">질문</th><th scope="col">민감정보</th><th scope="col">추가 사항(선택)</th><th scope="col"><span class="visually-hidden">삭제</span></th></tr></thead>
+          <tbody id="rows-fields"></tbody>
+        </table>
+        <button type="button" class="btn btn--quiet" data-add="fields">질문 추가</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>예약 후 안내</legend>
+        <p class="muted">예약이 확정되면 AI 컨시어지가 '예약 확정 직후' 안내를 전하고, 방문 전날·당일 리마인더와 시술 후 경과 확인 때 그 시점의 안내를 다시 전합니다. 적은 문장 그대로 환자 언어로 옮겨 전달합니다.</p>
+        <table class="grid-table grid-table--guides">
+          <thead><tr><th scope="col">보낼 시점</th><th scope="col">대상 시술</th><th scope="col">항목</th><th scope="col">안내 내용</th><th scope="col"><span class="visually-hidden">삭제</span></th></tr></thead>
+          <tbody id="rows-guides"></tbody>
+        </table>
+        <p class="state" id="guides-empty">등록한 안내가 없습니다. 안내를 추가하면 예약 확정과 리마인더 때 함께 전달됩니다.</p>
+        <button type="button" class="btn btn--quiet" data-add="guides">안내 추가</button>
+      </fieldset>
+
+      <fieldset class="pform__pair">
+        <legend>운영</legend>
+        <label>통역 가능 언어 (쉼표로 구분)<input name="interpreter" autocomplete="off"></label>
+        <label>매일 기본 예약 시간 (쉼표로 구분, 예: 10:00, 14:00)<input name="times" autocomplete="off" inputmode="numeric"></label>
+        <label>방문 준비물<textarea name="prepare" rows="2"></textarea></label>
+        <label>취소 정책<textarea name="cancel_policy" rows="2"></textarea></label>
+      </fieldset>
+    </form>
+  </section>
+
+  <!-- 알림과 대기 -->
+  <section id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox" class="panel-page" hidden>
+    <div class="panel-page__head">
+      <div>
+        <h2>환자 알림</h2>
+        <p class="muted">방문 당일 지각·도착 알림입니다.</p>
+      </div>
+      <button type="button" class="btn" id="read-all">모두 읽음</button>
+    </div>
+    <div id="notices"><p class="state">불러오는 중</p></div>
+    <h2 class="subhead">빈자리 대기</h2>
+    <div id="waitlist"><p class="state">불러오는 중</p></div>
+  </section>
+</main>
+
+<noscript><p class="noscript">이 화면은 자바스크립트가 켜져 있어야 동작합니다.</p></noscript>
+<script src="/admin.js"></script>
+</body>
+</html>

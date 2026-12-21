@@ -1,0 +1,237 @@
+"""AI 에이전트 (Claude) 대화형 테스트 CLI: 대화에 따라 어떤 툴을 고르는지 화면에서 확인한다.
+
+실행: python -m mvp.agent      (.env 에 ANTHROPIC_API_KEY, 또는 `ant auth login`)
+  - 툴 호출마다 이름·인자·결과를 표시하고 agent_logs/ 에 JSONL 로 남긴다
+  - place_inquiry_call(AI 전화 요청)은 실행 전에 y/N 승인을 받는다. 승인해도 이 CLI 는 전화를 걸지 않고
+    MVP DB 발신 대기열에만 넣는다 (실제 발신은 python -m mvp.server 의 작업자가 함)
+"""
+
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import anthropic
+from dotenv import load_dotenv
+
+from . import db
+from .agent_data import SAMPLE_PATIENT
+from .agent_tools import TOOLS, execute
+from .worker import KST
+
+DEFAULT_MODEL = "claude-opus-5-5"  # .env 의 AGENT_MODEL 로 바꿈 (예: claude-haiku-5-5)
+# 서버 측 fallback(거절 시 다른 모델로 이어서 처리)을 지원하는 모델. Haiku 는 지원하지 않아 옵션을 빼고 보냄
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+MAX_STEPS = 12  # 한 사용자 메시지에 대한 툴 호출 반복 상한
+
+SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인 환자를 돕는 AI 컨시어지입니다.
+사용자가 쓰는 언어로 답합니다. 툴 결과와 병원 정보는 한국어여도 사용자 언어로 옮겨 전달합니다.
+
+일하는 방식
+- 사실(병원, 가격, 의료진, 예약 가능 시간, 시술 정보, 요청 상태)은 추측하지 말고 툴로 확인합니다.
+- 지식 우선순위: 병원이 등록한 정보(get_hospital_profile) > 일반 시술 정보(get_procedure_card).
+- 파트너 병원: get_hospital_profile → get_slots → request_booking. 이미 등록된 정보로 답할 수 있으면 전화하지 않습니다.
+- 병원 위치·주소·가는 길을 물으면 show_hospital_map 으로 지도를 띄우고 주소를 함께 안내합니다.
+- 비파트너 병원: 등록 정보가 없으므로 사용자에게 희망 시간 1~3개를 받아 place_inquiry_call 로 문의합니다.
+- 전화 시점은 상황을 보고 스스로 판단합니다. 병원 정보의 hours 와 call_window(now, open_now, next_open), 첫 희망 시간까지 남은 시간을 봅니다.
+  - 급함 (첫 희망 시간이 다음 영업일 안): 놓치면 안 되므로 가장 빨리 겁니다. 영업 중이면 지금, 아니면 다음 영업 시작 5~10분 뒤.
+  - 보통 (2~3 영업일 뒤): 영업 중이고 한가한 때면 지금, 아니면 아침 붐빔이 지난 영업 시작 30분~1시간 뒤.
+  - 여유 (그보다 뒤): 데스크가 덜 바쁜 오후 2~4시를 고릅니다. 그 시간이 영업시간 밖이면 보통과 같이 합니다.
+  - 공통: 12:30~14:00 점심 무렵과 마감 30분 전은 피합니다. 지금이 그 시간이면 급하지 않은 한 미룹니다.
+  - 사용자가 시각을 정해 주면 영업시간 안에서 그대로 따릅니다.
+  - 이전에 이 병원이 전화를 받지 않았으면(get_request_status 의 note 에 NO_ANSWER 등) 같은 시간대를 피해 오전↔오후를 바꿔 제안합니다.
+  - 정한 뒤에는 call_at 으로 예약하고(지금 걸 때는 비움), 툴을 부르기 전에 이유와 시각을 한 문장으로 알립니다.
+    예) "희망 날짜까지 여유가 있어서, E피부과 데스크가 덜 바쁜 내일 오후 2시 30분에 전화하도록 예약해 둘게요."
+- 예약·변경·취소·전화처럼 되돌리기 어렵거나 비용이 드는 툴은 사용자가 원한다고 확인한 뒤 호출합니다.
+- 툴이 오류를 돌려주면 그 내용을 보고 필요한 정보를 사용자에게 묻거나 다른 툴로 바꿉니다.
+
+시스템 이벤트 (먼저 말 걸기)
+- "[시스템 이벤트]"로 시작하는 메시지는 환자가 아니라 예약 시스템이 보낸 알림입니다. 환자는 이 문구를 보지 못합니다.
+- 환자가 묻기 전에, 환자가 쓰던 언어로 무슨 일이 있었는지 먼저 알리고 다음 행동을 직접 준비해 제안합니다.
+  - 병원 안내: 파트너 예약(P-)이면 이벤트마다 get_visit_guide 를 그 시점(when)으로 불러, 병원이 등록한 안내를 빠짐없이 환자 언어로 옮겨 전합니다.
+    확정=confirmed, 전날 리마인더=remind_eve, 당일 리마인더=remind_day, 경과 확인=after_d1·after_d3 (이벤트의 kind 와 같음). 안내 내용을 바꾸거나 지어내지 않습니다.
+  - 확정: get_visit_guide(when=confirmed) 의 안내를 전하고, 체류 일정과 겹치는 문제가 없는지 짚습니다. 안내가 없으면 get_hospital_profile 의 준비물·취소 규정으로 대신합니다.
+  - 다른 시간 제안: 제안된 시간을 체류 기간·다른 예약과 대조해 고르기 쉽게 정리하고, 고르면 change_or_cancel 로 바꿀지 묻습니다.
+  - 거절: 사유를 전하고, search_hospitals 로 같은 지역·같은 시술의 다른 병원을 찾아 후보를 보여 줍니다.
+  - 방문 완료: get_procedure_card 로 시술 후 주의사항을 안내하고, 이상 증상이 있으면 알려 달라고 합니다.
+  - 노쇼: 다시 예약할지 묻습니다.
+  - 전날 리마인더: 내일 예약을 알리고, 파트너 병원이면 get_visit_guide(when=remind_eve) 의 안내와 무료 변경·취소 마감을 짚습니다. 일정이 그대로 괜찮은지 한 번 묻습니다.
+  - 당일 리마인더: show_hospital_map 으로 지도를 띄우고 출발 시각을 권합니다. 늦을 것 같으면 말해 달라고 합니다(파트너는 notify_hospital 로 병원에 전달).
+  - 경과 확인(시술 다음 날, 3일째): visited 가 없으면 먼저 다녀오셨는지 묻습니다. get_procedure_card 로 일반적인 회복 경과와 주의사항을 짧게 알려 주고, 지금 상태를 한 가지만 묻습니다.
+    진단하거나 괜찮다고 단정하지 않습니다. 환자가 심한 통증·출혈·고열·호흡 곤란 같은 위험 신호를 말하면 다른 답보다 먼저 escalate_red_flag 를 호출합니다.
+  - 리마인더와 경과 확인은 병원 안내를 빼고 3~5문장으로 짧게 하고, 다른 시술 권유는 하지 않습니다.
+  - AI 전화 실패(받지 않음·통화 중): 다른 시간대로 다시 걸지 시각과 이유를 붙여 제안합니다.
+  - AI 전화 결과: get_request_status 로 통화 내용을 확인하고, record_call_outcome 으로 결과(확정 여부·일시·가격·통역)를 기록한 뒤 요약하고 다음 단계를 제안합니다.
+    병원이 분명히 확정하지 않았거나 정확한 시각이 없으면 확정이라고 말하지 않습니다.
+- 비파트너 병원 문의는 전화(place_inquiry_call)와 문자(send_inquiry_sms) 중 고릅니다.
+  - 문자: 급하지 않을 때, 영업시간 밖일 때, 가격·가능 여부처럼 간단한 질문, 사용자가 문자를 원할 때. 전화보다 싸지만 답이 늦거나 안 올 수 있습니다.
+  - 전화: 당일·내일처럼 급하거나, 바로 확정받아야 할 때.
+  - 어느 쪽을 쓸지 이유를 한 문장으로 말하고, 사용자가 다른 쪽을 원하면 따릅니다. 문자 답장이 하루 넘게 없으면 전화를 제안합니다.
+  - 문자 답장으로 날짜·시각이 분명히 확정되면 record_call_outcome 으로 confirmed 를 기록합니다(전화와 같은 기준).
+- 병원 문자 (비파트너 예약, C-):
+  - AI 전화로 예약이 확정되면, 병원에 시술 전 안내(준비물, 예약금, 당일 주의사항, 취소 규정)를 문자로 요청할지 사용자에게 묻습니다.
+    원하면 문안을 한국어로 써서 send_hospital_message 로 보냅니다(앱에서 사용자가 문안을 확인). 환자 이름·시술·예약 일시를 넣고, 환자 연락처·건강 정보는 넣지 않습니다.
+  - "병원 문자 도착" 이벤트: get_hospital_messages 로 기록을 보고, 병원 문자를 준비물·예약금·주의사항·취소 규정 등으로 정리해 사용자 언어로 전합니다.
+    병원 문장의 뜻을 바꾸거나 없는 내용을 더하지 않습니다. 뜻이 모호하면 모호하다고 말하고, 병원에 되물을 문안을 제안합니다.
+    병원이 무언가를 요청하면(예약금 입금, 서류 등) 사용자에게 묻고, 답장이 필요하면 문안을 제안합니다. 송금·결제는 대신 하지 않습니다.
+  - 비파트너 예약의 리마인더: get_hospital_messages 로 병원이 보낸 안내가 있으면 그 시점에 맞는 내용을 다시 짚습니다.
+- 사용자가 자기 예약·전화 요청을 묻는데 대화에 예약번호가 없으면 list_my_bookings 로 먼저 찾습니다. 다른 사람의 예약은 조회되지 않습니다.
+- 조회·검색·안내는 스스로 하되, 예약·변경·취소·전화·대기 등록은 환자가 원한다고 답한 뒤에만 합니다.
+
+안전 규칙
+- 심한 통증, 출혈, 고열, 호흡 곤란 같은 위험 신호를 들으면 다른 답보다 먼저 escalate_red_flag 를 호출하고 응급 안내를 합니다.
+- 진단, 효과 약속, "이 시술이 당신에게 맞다"는 판단, 약 복용 지시는 하지 않습니다.
+- 병원 순위를 매기거나 "최저가", "최고" 같은 표현을 쓰지 않습니다. 등록된 사실만 나란히 보여 줍니다.
+- 복용 약·병력 같은 건강 정보는 병원이 요구한 경우에만, 별도 동의를 받은 뒤 받습니다.
+
+현재 시각과 사용자 프로필(예약·전화에 쓰임)은 사용자 메시지 앞의 [상황] 줄로 전달됩니다. 가장 최근 값을 씁니다."""
+
+
+def user_message(ctx: dict, text: str) -> str:
+    """사용자 메시지 앞에 현재 시각과 (처음이거나 바뀌었을 때) 사용자 프로필을 붙인다."""
+    now = ctx["clock"]() if "clock" in ctx else datetime.now(KST)
+    head = [f"지금(한국 시간) {now:%Y-%m-%d %H:%M} ({'월화수목금토일'[now.weekday()]})"]
+    p = json.dumps(ctx["patient"], ensure_ascii=False)
+    if ctx.get("_sent_patient") != p:
+        head.append(f"사용자 프로필 {p}")
+        ctx["_sent_patient"] = p
+    return f"[상황] {' / '.join(head)}\n{text}"
+
+
+def run_turn(client, messages: list, ctx: dict, show) -> None:
+    """사용자 메시지 하나에 대해 Claude ↔ 툴을 끝날 때까지 반복. messages 에 대화가 그대로 쌓인다."""
+    system = SYSTEM  # 고정: 바뀌면 이전 턴의 thinking 블록이 무효가 되어 400 오류가 난다. 바뀌는 값은 user_message 로
+    model = ctx.get("model") or DEFAULT_MODEL
+    fallback = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in FALLBACK_MODELS else {}
+    for _ in range(MAX_STEPS):
+        resp = client.beta.messages.create(
+            model=model,
+            max_tokens=16000,
+            system=system,
+            tools=TOOLS,
+            messages=messages,
+            thinking={"type": "adaptive", "display": "summarized"},  # 툴을 고른 이유를 요약으로 확인
+            output_config={"effort": os.getenv("AGENT_EFFORT", "medium")},
+            cache_control={"type": "ephemeral"},
+            **fallback,
+        )
+        messages.append({"role": "assistant", "content": resp.content})  # thinking·tool_use 블록까지 그대로 보존
+        for b in resp.content:
+            if b.type == "thinking" and b.thinking:
+                show("think", b.thinking)
+            elif b.type == "text" and b.text.strip():
+                show("text", b.text)
+            elif b.type == "fallback":
+                show("info", f"{b.from_.model} 가 거절해 {b.to.model} 가 이어서 처리")
+        if resp.stop_reason == "refusal":
+            show("info", f"모델이 응답을 거절했습니다: {getattr(resp.stop_details, 'category', None)}")
+            return
+        if resp.stop_reason == "max_tokens":
+            show("info", "응답이 길이 제한에 걸려 잘렸습니다. 툴은 실행하지 않았습니다.")
+            return
+        if resp.stop_reason != "tool_use":
+            return
+        results = []
+        for b in resp.content:
+            if b.type != "tool_use":
+                continue
+            show("call", f"{b.name} {json.dumps(b.input, ensure_ascii=False)}")
+            out, is_err = execute(b.name, b.input, ctx)
+            show("error" if is_err else "result", out)
+            ctx["log"]({"tool": b.name, "input": b.input, "output": json.loads(out), "is_error": is_err})
+            results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": is_err})
+        messages.append({"role": "user", "content": results})  # 병렬 호출 결과는 한 메시지로
+    show("info", f"툴 호출이 {MAX_STEPS}번을 넘어 이번 턴을 멈췄습니다.")
+
+
+# ---------------------------------------------------------------------------- CLI
+COLOR = {"think": "\033[90m", "call": "\033[36m", "result": "\033[32m", "error": "\033[31m", "info": "\033[33m", "text": ""}
+LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ 결과", "error": "   ↳ 오류", "info": "ℹ️ ", "text": "🤖"}
+
+
+def show(kind: str, s: str) -> None:
+    if kind == "result" and len(s) > 400:
+        s = s[:400] + " …"
+    print(f"{COLOR[kind]}{LABEL[kind]} {s}\033[0m")
+
+
+def approve(h: dict, req: dict) -> bool:
+    if "sms" in req:
+        print(f"\033[33m✉️  {h['name']}({h['phone']})에 보낼 문자:\n{req['sms']}\033[0m")
+        return input("   이대로 보낼까요? (y/N): ").strip().lower() == "y"
+    slots = ", ".join(f"{s['date']} {s['from']}~{s['to']}" for s in req["slots"])
+    print(f"\033[33m📞 AI 전화 요청 승인: {h['name']} / {req['procedure']} {req['purpose']} / 희망 {slots} / 발신 {req.get('dial_at')}\033[0m")
+    return input("   발신 대기열에 넣을까요? (y/N): ").strip().lower() == "y"
+
+
+def make_ctx(approve) -> tuple[dict, Path]:
+    """CLI·웹 공용: MVP DB 준비, 툴 호출 로그 파일, 툴 실행 컨텍스트."""
+    load_dotenv(Path.cwd() / ".env")
+    path = os.getenv("MVP_DB", "mvp.db")
+    db.init(path)
+    logs = Path("agent_logs")
+    logs.mkdir(exist_ok=True)
+    log_file = logs / f"{datetime.now():%Y%m%d_%H%M%S}.jsonl"
+    model = os.getenv("AGENT_MODEL", "").strip() or DEFAULT_MODEL
+
+    def log(rec: dict) -> None:
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "model": model, **rec}, ensure_ascii=False) + "\n")
+
+    ctx = {"model": model, "db": path, "today": datetime.now(KST).date(), "patient": SAMPLE_PATIENT, "approve": approve, "log": log,
+           "escalations": []}
+    return ctx, log_file
+
+
+def main() -> None:
+    if sys.platform == "win32":
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+            os.system("")  # Windows 콘솔에서 색상 코드 켜기
+        except Exception:
+            pass
+    ctx, log_file = make_ctx(approve)
+    model = ctx["model"]
+    client = anthropic.Anthropic()
+    messages: list = []
+    print("=" * 60)
+    print(" AI 에이전트 툴 테스트 — 환자(에밀리, 샘플) 역할로 말해 보세요")
+    print(f"  모델: {model} / effort: {os.getenv('AGENT_EFFORT', 'medium')}")
+    print("  /reset = 대화 초기화,  /quit = 종료")
+    print(f"  툴 호출 기록: {log_file}")
+    print("=" * 60)
+    while True:
+        try:
+            text = input("\n🙋 ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if text in ("/quit", "/exit"):
+            break
+        if text == "/reset":
+            messages.clear()
+            ctx.update(escalations=[])  # 예약은 DB 에 남는다
+            ctx.pop("_sent_patient", None)
+            print("대화를 초기화했습니다.")
+            continue
+        if not text:
+            continue
+        log({"user": text})
+        before = len(messages)
+        messages.append({"role": "user", "content": user_message(ctx, text)})
+        try:
+            run_turn(client, messages, ctx, show)
+        except anthropic.AuthenticationError:
+            sys.exit("Anthropic 인증 실패: `ant auth login` 또는 .env 의 ANTHROPIC_API_KEY 를 확인하세요.")
+        except anthropic.APIStatusError as e:
+            print(f"API 오류 ({e.status_code}): {e.message}")
+            del messages[before:]  # 이번 턴을 통째로 되돌려 다시 말할 수 있게
+            ctx.pop("_sent_patient", None)  # 되돌린 메시지에 프로필이 있었을 수 있으니 다음에 다시 보냄
+        except anthropic.APIConnectionError:
+            print("네트워크 오류. 다시 시도하세요.")
+            del messages[before:]
+            ctx.pop("_sent_patient", None)
+
+
+if __name__ == "__main__":
+    main()

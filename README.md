@@ -1,45 +1,135 @@
-# KAT Call
+# My K Clinic: KAT AI 에이전트 MVP
 
-KAT Cloud AI 상담원이 지정한 번호로 전화를 걸어 대화하고, 통화가 끝나면 대화 기록(받아쓰기)을 가져와 저장하는 최소 스크립트입니다.
+외국인 환자가 한국에서 피부과 시술을 찾고 예약할 수 있게 돕는 AI 컨시어지의 테스트 버전입니다.
+Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트너 병원은 자체 예약 시스템으로, 비파트너 병원은 KAT Cloud AI 전화·문자로 문의·예약합니다.
 
-기본 시나리오: 외국인 환자(가명 "에밀리") 대신 A피부과에 리쥬란 상담 예약을 문의합니다. 전화를 받은 사람은 병원 데스크 직원 역할로 대화하면 됩니다.
+> 병원명, 가격, 의료진, 전화번호는 모두 샘플입니다. 병원 데이터는 HIRA 공개 데이터 10건을 가명 처리했고, 전화번호는 `02-0000-0000` 입니다.
 
-## 준비
+## 구성
 
-1. Python 3 설치
-2. 패키지 설치
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. `.env.example`을 `.env`로 복사한 뒤 값 채우기
+| 경로 | 역할 |
+|---|---|
+| `mvp/web.py`, `mvp/web/` | 웹 테스트 콘솔 (환자 채팅 화면 `/`, 병원 관리자 대시보드 `/admin`) |
+| `mvp/agent.py` | 에이전트 대화 루프, 시스템 지시문, 터미널용 CLI |
+| `mvp/agent_tools.py` | 에이전트 툴 19개 (정의와 구현) |
+| `mvp/agent_data.py`, `data/hira_sample10.csv` | 샘플 병원·시술 데이터 |
+| `mvp/partner.py` | 파트너 병원 예약 시스템 (예약, 예약 가능 시간, 병원 정보, 예약 후 안내) |
+| `mvp/followup.py` | 방문 전 리마인더, 시술 후 경과 확인 |
+| `mvp/sms.py` | 비파트너 병원과 문자 주고받기 (KAT 채팅방 API, 웹훅 수신) |
+| `mvp/users.py` | 회원가입, 회원 정보 |
+| `mvp/server.py`, `mvp/worker.py` | AI 전화 발신 작업자, KAT 웹훅 수신 |
+| `mvp/prompt.py`, `mvp/speech.py`, `mvp/kat.py` | 통화 지시문 조립, 한국어 발음 변환, KAT 공용 함수 |
+| `mvp/db.py` | SQLite 저장소 (`mvp.db`) |
+| `call.py` | 단독 AI 전화 PoC 스크립트 |
 
-| 변수 | 설명 |
-|------|------|
-| `KATCLOUD_API_KEY` | KAT Cloud API 키 |
-| `KAT_GROUP_ID` | 그룹 ID |
-| `KAT_AGENT_ID` | AI 상담원 ID |
-| `KAT_CALLER_CHANNEL_ID` | 발신 채널 ID |
-| `ALLOWED_TEST_NUMBERS` | 발신을 허용할 번호 (쉼표로 여러 개) |
-| `KAT_MAX_CALL_SEC` | 최대 통화 시간(초), 기본 180 |
-| `TRANSCRIPT_WAIT_SEC` | 통화 후 받아쓰기를 기다리는 최대 시간(초), 기본 300 |
+## 동작 흐름
 
-> `.env`에는 API 키가 들어 있으므로 커밋하거나 공유하지 마세요.
-
-## 실행
-
-```bash
-python call.py                 # 받을 전화번호를 입력받음
-python call.py 010-1234-5678   # 번호를 바로 지정
-python call.py --fetch         # 마지막 통화의 대화 기록을 다시 가져오기
+```
+환자 (웹 콘솔 채팅)
+   │ 말하기
+   ▼
+Claude 에이전트 ── 툴 선택 ──┬─ 파트너 병원: 예약 요청 → 병원 관리자(/admin)가 확정·제안·거절
+                            ├─ 비파트너 병원: AI 전화 (사용자 승인 → 발신 대기열 → mvp.server 가 KAT 로 발신)
+                            └─ 비파트너 병원: 문자 (사용자 확인 → KAT 번호로 발송)
+                                     │
+   병원 응답 / 통화 결과 / 병원 문자(웹훅) / 리마인더 시각 도래
+                                     ▼
+                          agent_events (알림 대기열)
+                                     ▼
+                 에이전트가 먼저 말을 걸어 정리·안내 (로그인한 회원 것만)
 ```
 
-흐름: 상담원 지시문 설정 → 발신 확인(y/N) → 전화 → 통화 종료 후 대화 기록 출력 → `transcripts/` 폴더에 저장
+1. **찾기:** 지역·시술·통역 언어로 병원을 찾고, 가격·의료진·위치(지도)·시술 정보를 안내합니다.
+2. **예약 (파트너 병원):** 예약 가능 시간을 보고 사전 질문에 답을 받아 예약을 요청합니다. 병원이 관리자 화면에서 확정하면 에이전트가 병원이 등록한 "예약 후 안내"를 전합니다.
+3. **문의·예약 (비파트너 병원):** 전화나 문자 중 상황에 맞게 고릅니다(급하면 전화, 간단하거나 영업시간 밖이면 문자). 전화는 영업시간을 보고 걸 시각을 정하고, 통화 기록을 읽어 결과(확정, 불가, 확인 필요)를 기록합니다. 확정 뒤 병원에 시술 전 안내를 문자로 요청할 수 있고, 병원 답장은 정리해서 알립니다.
+4. **먼저 말 걸기:** 병원 확정·제안·거절, 통화 결과, 병원 문자 도착, 방문 전날 19시·당일 2시간 전 리마인더, 시술 다음 날·3일째 경과 확인 때 에이전트가 먼저 안내합니다.
+5. **안전:** 예약·변경·취소·전화·문자는 사용자 확인 뒤에만 합니다. 위험 신호(심한 통증, 출혈, 고열 등)를 들으면 다른 답보다 먼저 응급 안내를 합니다.
 
-### 안전장치
+## 툴 목록 (19개)
 
-- `ALLOWED_TEST_NUMBERS`에 없는 번호로는 걸지 않습니다.
-- 발신 전에 y/N으로 한 번 더 확인합니다 (통화료 발생).
+| 구분 | 툴 | 하는 일 |
+|---|---|---|
+| 찾기·정보 | `search_hospitals` | 이름·지역·시술·통역 언어로 병원 찾기 |
+| | `get_hospital_profile` | 파트너 병원이 등록한 가격·의료진·준비물·취소 정책·사전 질문 |
+| | `show_hospital_map` | 대화창에 카카오맵 지도 카드 띄우기 |
+| | `get_procedure_card` | 시술 일반 정보·회복 기간·주의사항 |
+| | `plan_itinerary` | 체류 기간과 회복 기간을 고려한 일정 계산 |
+| 파트너 예약 | `get_slots` | 날짜별 예약 가능 시간 |
+| | `request_booking` | 예약 요청 (사전 질문, 민감정보 동의 확인) |
+| | `change_or_cancel` | 예약 변경·취소 |
+| | `join_waitlist` | 빈자리 대기 등록 |
+| | `notify_hospital` | 방문 당일 지각·도착 알림 |
+| | `get_visit_guide` | 병원이 등록한 예약 후 안내 (확정 직후, 전날, 당일, 다음 날, 3일째) |
+| 비파트너 문의 | `place_inquiry_call` | AI 전화 문의·예약 요청 (사용자 승인, 발신 시각 예약 가능) |
+| | `send_inquiry_sms` | 문자로 문의·예약 요청 (사용자 확인) |
+| | `record_call_outcome` | 통화 기록·문자 답장을 읽고 결과 기록 |
+| | `send_hospital_message` | 문의한 병원에 추가 문자 (시술 전 안내 요청 등) |
+| | `get_hospital_messages` | 병원과 주고받은 문자 기록 |
+| 공통 | `list_my_bookings` | 로그인한 회원의 예약·문의·대기 목록 |
+| | `get_request_status` | 예약(P-)·문의(C-) 상태와 통화 기록 |
+| | `escalate_red_flag` | 위험 신호 시 119·병원 연락처 안내 |
 
-## 시나리오 바꾸기
+예약과 문의를 읽거나 바꾸는 툴은 로그인한 회원 본인 것만 다룹니다.
 
-`call.py` 상단의 `PROMPT`(상담원 지시문)와 `GREETING`(첫 마디)을 수정하면 됩니다.
+## 실행 방법
+
+### 1. 설치
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env    # 값 채우기 (.env 는 커밋·공유하지 마세요)
+```
+
+Claude API 인증은 `ant auth login` 또는 `.env` 의 `ANTHROPIC_API_KEY` 로 합니다.
+
+### 2. 웹 테스트 콘솔 (기본)
+
+```bash
+python -m mvp.web
+```
+
+- http://localhost:5173 : 환자 화면. 가입(샘플 채우기 가능) 후 채팅합니다. 오른쪽에 툴 호출 기록, 내 예약, 환자 프로필이 있습니다.
+- http://localhost:5173/admin : 파트너 병원 관리자 대시보드 (예약 요청 처리, 예약 가능 시간, 병원 정보·예약 후 안내 등록)
+- "내 예약" 탭의 **테스트 시계**(+3시간, +1일)로 리마인더와 경과 확인을 바로 볼 수 있고, **병원 문자 도착 흉내**로 병원 답장을 시험할 수 있습니다.
+- 내 PC(127.0.0.1)에서만 열립니다. 이 단계에서는 실제 전화·문자가 나가지 않습니다(전화는 대기열에만, 문자는 모의 발송).
+
+### 3. 실제 전화·문자 (선택)
+
+```bash
+python -m mvp.server                                  # 발신 작업자 + 웹훅 수신 (포트 8080)
+cloudflared tunnel --url http://localhost:8080        # 웹훅용 외부 주소 열기
+```
+
+1. 터널이 출력한 `https://….trycloudflare.com/webhooks/kat` 를 KAT 그룹 웹훅으로 등록합니다 (`AI_OUTBOUND`, `MESSAGE_RECEIVED`).
+2. 웹훅 서명 비밀값을 `.env` 의 `KAT_WEBHOOK_SECRET` 에 넣고 서버를 다시 시작합니다.
+3. 문자를 실제로 보내려면 `SMS_MODE=kat`, `KAT_SMS_CHANNEL_ID` 를 설정합니다.
+4. 웹 콘솔과 MVP 서버는 같은 `mvp.db` 를 쓰므로 둘 다 켜 둡니다.
+
+Quick Tunnel 주소는 실행할 때마다 바뀌므로 다시 켜면 웹훅도 다시 등록해야 합니다.
+
+### 4. 기타
+
+```bash
+python -m mvp.agent      # 터미널에서 에이전트와 대화 (승인은 y/N)
+python call.py           # 단독 AI 전화 PoC
+```
+
+## 환경 변수
+
+| 변수 | 설명 |
+|---|---|
+| `KATCLOUD_API_KEY`, `KAT_GROUP_ID`, `KAT_AGENT_ID`, `KAT_CALLER_CHANNEL_ID` | KAT Cloud 계정·AI 상담원·발신 채널 |
+| `ALLOWED_TEST_NUMBERS` | 테스트 모드에서 전화·문자를 보낼 수 있는 번호 (쉼표 구분) |
+| `LIVE_CALLS` | `1` 이면 허용 번호 제한 없이 실제 발신. 비우면 테스트 모드 |
+| `KAT_WEBHOOK_SECRET`, `MVP_API_TOKEN` | 웹훅 서명 검증, MVP API 토큰 |
+| `SMS_MODE`, `KAT_SMS_CHANNEL_ID` | `kat` 이면 실제 문자 발송, 비우면 모의 발송 / 문자 채널 |
+| `ANTHROPIC_API_KEY`, `AGENT_MODEL`, `AGENT_EFFORT` | Claude 인증, 모델(`claude-haiku-5-5` 권장: 반복 테스트), 추론 깊이 |
+| `KAKAO_JS_KEY` | 지도 카드용 카카오 JavaScript 키 (`http://localhost:5173` 도메인 등록) |
+| `KAT_MAX_CALL_SEC`, `TRANSCRIPT_WAIT_SEC`, `MVP_DB`, `MVP_PORT`, `WEB_PORT` | 통화 시간, 받아쓰기 대기, DB 경로, 포트 |
+
+## 알아 둘 점
+
+- **테스트 전용입니다.** 웹 콘솔에는 비밀번호·본인 인증이 없고, 대화 세션이 하나입니다. 외부에 공개하기 전에 인증과 회원별 세션이 필요합니다.
+- 전화·문자는 비용이 듭니다. `LIVE_CALLS` 를 비워 두면 허용 번호로만 나갑니다.
+- 회원가입 동의 문구, 건강 정보 처리, 병원 문자 보관 기간, 리마인더·경과 확인 문항은 샘플이며 법무·의료 검토가 필요합니다.
+- 같은 병원에 여러 환자의 문자 문의가 동시에 열려 있으면 병원 답장은 가장 최근 건에 붙습니다.
