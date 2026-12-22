@@ -1,0 +1,370 @@
+-- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 25개.
+-- 시각은 모두 UTC DATETIME 으로 저장한다: 접속 직후 SET time_zone = '+00:00'.
+-- 민감 컬럼(VARBINARY)은 앱에서 암호화한 값을 넣는다. 평문을 넣지 않는다.
+
+SET NAMES utf8mb4;
+SET time_zone = '+00:00';
+SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, call_requests,
+  notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours, hospitals,
+  health_profiles, consents, user_logins, users;
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- ───────── 회원·동의 ─────────
+CREATE TABLE users (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  email         VARCHAR(255) NULL,
+  name          VARCHAR(100) NOT NULL,
+  name_en       VARCHAR(100) NOT NULL DEFAULT '',
+  nationality   VARCHAR(50)  NOT NULL DEFAULT '',
+  preferred_lang VARCHAR(20) NOT NULL DEFAULT '',
+  korean_level  VARCHAR(30)  NOT NULL DEFAULT '',
+  gender        VARCHAR(20)  NOT NULL DEFAULT '',
+  age_group     VARCHAR(20)  NOT NULL DEFAULT '',
+  phone         VARCHAR(40)  NOT NULL DEFAULT '',
+  stay_area     VARCHAR(100) NOT NULL DEFAULT '',
+  stay_from     DATE NULL,
+  stay_to       DATE NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  deleted_at    DATETIME NULL,                      -- 탈퇴 표시. 보관 기간이 지나면 행을 파기
+  UNIQUE KEY uq_users_email (email),
+  CHECK (stay_to IS NULL OR stay_from IS NULL OR stay_to >= stay_from)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='회원(환자)';
+
+CREATE TABLE user_logins (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT UNSIGNED NOT NULL,
+  provider      ENUM('email','google','apple') NOT NULL,
+  subject       VARCHAR(255) NOT NULL,              -- email 로그인은 이메일, 소셜은 제공자 사용자 id
+  password_hash VARCHAR(255) NULL,                  -- email 로그인만. 평문 저장 금지
+  last_login_at DATETIME NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_login (provider, subject),
+  CONSTRAINT fk_login_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='회원 로그인 수단';
+
+CREATE TABLE consents (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT UNSIGNED NOT NULL,
+  kind          ENUM('terms','privacy','health','marketing') NOT NULL,
+  version       VARCHAR(20) NOT NULL,               -- 동의한 약관 버전
+  agreed_at     DATETIME NOT NULL,
+  withdrawn_at  DATETIME NULL,
+  channel       VARCHAR(30) NOT NULL DEFAULT 'web',
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_consent_user (user_id, kind, agreed_at),
+  CONSTRAINT fk_consent_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='동의 이력. 종류별 최신 행이 현재 상태';
+
+CREATE TABLE health_profiles (
+  user_id         BIGINT UNSIGNED PRIMARY KEY,
+  allergies       VARBINARY(4096) NULL,             -- 암호화
+  medications     VARBINARY(4096) NULL,             -- 암호화
+  prev_procedures VARBINARY(4096) NULL,             -- 암호화
+  consent_id      BIGINT UNSIGNED NOT NULL,         -- 민감정보(health) 동의
+  retain_until    DATE NOT NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_health_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_health_consent FOREIGN KEY (consent_id) REFERENCES consents(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 건강 정보';
+
+-- ───────── 병원 ─────────
+CREATE TABLE hospitals (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  ykiho           VARCHAR(120) NULL,                -- HIRA 요양기관기호. 직접 등록한 병원은 비어 있을 수 있음
+  name            VARCHAR(150) NOT NULL,
+  name_en         VARCHAR(150) NOT NULL DEFAULT '',
+  address         VARCHAR(300) NOT NULL DEFAULT '',
+  gu              VARCHAR(30)  NOT NULL DEFAULT '',
+  dong            VARCHAR(30)  NOT NULL DEFAULT '',
+  lat             DECIMAL(10,7) NULL,
+  lng             DECIMAL(10,7) NULL,
+  phone           VARCHAR(40)  NOT NULL,
+  homepage        VARCHAR(300) NOT NULL DEFAULT '',
+  departments     VARCHAR(300) NOT NULL DEFAULT '',
+  partner_status  ENUM('none','pending','active','ended') NOT NULL DEFAULT 'none',
+  source          VARCHAR(50)  NOT NULL DEFAULT '',
+  source_synced_at DATETIME NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_hospital_ykiho (ykiho),
+  KEY ix_hospital_gu (gu)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 마스터';
+
+CREATE TABLE hospital_hours (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  weekday       TINYINT NOT NULL,                   -- 월=0 … 일=6. 쉬는 요일은 행이 없음
+  open_time     TIME NOT NULL,
+  close_time    TIME NOT NULL,
+  PRIMARY KEY (hospital_id, weekday),
+  CHECK (weekday BETWEEN 0 AND 6),
+  CHECK (close_time > open_time),
+  CONSTRAINT fk_hours_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='영업시간';
+
+CREATE TABLE contact_optouts (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  channel       ENUM('call','sms','all') NOT NULL,
+  opted_out_at  DATETIME NOT NULL,
+  reason        VARCHAR(300) NOT NULL DEFAULT '',
+  recorded_by   VARCHAR(100) NOT NULL,
+  revoked_at    DATETIME NULL,                      -- 거부 해제
+  KEY ix_optout_hospital (hospital_id, revoked_at),
+  CONSTRAINT fk_optout_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 전화·문자 수신거부 이력. 발신 전 필수 확인';
+
+CREATE TABLE procedures (
+  id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  code              VARCHAR(50)  NOT NULL,
+  name_ko           VARCHAR(100) NOT NULL,
+  name_en           VARCHAR(100) NOT NULL DEFAULT '',
+  summary           TEXT NULL,
+  downtime_days     SMALLINT NULL,
+  min_interval_days SMALLINT NULL,
+  caution           TEXT NULL,
+  source            VARCHAR(200) NOT NULL DEFAULT '',
+  reviewed_by       VARCHAR(100) NULL,              -- 의료 자문 검수자
+  reviewed_at       DATETIME NULL,
+  created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_procedure_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='시술 카드';
+
+CREATE TABLE hospital_procedures (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  procedure_id  BIGINT UNSIGNED NOT NULL,
+  price_min     INT UNSIGNED NULL,                  -- 원
+  price_max     INT UNSIGNED NULL,
+  price_note    VARCHAR(200) NOT NULL DEFAULT '',
+  source        ENUM('partner','call','web') NOT NULL,
+  verified_at   DATETIME NULL,
+  PRIMARY KEY (hospital_id, procedure_id),
+  CHECK (price_max IS NULL OR price_min IS NULL OR price_max >= price_min),
+  CONSTRAINT fk_hp_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE,
+  CONSTRAINT fk_hp_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원별 시술·가격';
+
+CREATE TABLE doctors (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  display_name  VARCHAR(100) NOT NULL,
+  specialty     VARCHAR(100) NOT NULL DEFAULT '',
+  career        TEXT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_doctor_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='의료진';
+
+CREATE TABLE partner_settings (
+  hospital_id       BIGINT UNSIGNED PRIMARY KEY,
+  interpreter_langs JSON NULL,
+  prepare           TEXT NULL,
+  cancel_policy     TEXT NULL,
+  required_fields   JSON NULL,                      -- 병원 사전 질문 [{key,label,sensitive,optional}]
+  notes             JSON NULL,
+  updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_ps_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='파트너 병원 정책';
+
+CREATE TABLE hospital_staff (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  email         VARCHAR(255) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  role          ENUM('owner','staff') NOT NULL DEFAULT 'staff',
+  last_login_at DATETIME NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_staff_email (email),
+  CONSTRAINT fk_staff_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 관리자 계정';
+
+-- ───────── 파트너 예약 ─────────
+CREATE TABLE bookings (
+  id               BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id          BIGINT UNSIGNED NOT NULL,
+  hospital_id      BIGINT UNSIGNED NOT NULL,
+  procedure_id     BIGINT UNSIGNED NOT NULL,
+  starts_at        DATETIME NOT NULL,
+  status           ENUM('requested','confirmed','alternative','visited','no_show','canceled') NOT NULL DEFAULT 'requested',
+  offer            JSON NULL,                       -- 병원이 제안한 다른 시간 목록
+  message          TEXT NULL,
+  patient_snapshot JSON NOT NULL,                   -- 요청 시점 최소 프로필 (이름·국적·언어). 건강 정보 제외
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  -- 같은 시각에 진행 중인 예약은 하나만 (MySQL 에 부분 인덱스가 없어 생성 컬럼 + NULL 로 대신)
+  active_slot      TINYINT GENERATED ALWAYS AS (IF(status IN ('requested','confirmed'), 1, NULL)) VIRTUAL,
+  UNIQUE KEY uq_one_active_booking (hospital_id, starts_at, active_slot),
+  KEY ix_booking_user (user_id),
+  CONSTRAINT fk_booking_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_booking_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id),
+  CONSTRAINT fk_booking_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='파트너 예약';
+
+CREATE TABLE booking_events (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  booking_id    BIGINT UNSIGNED NOT NULL,
+  at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  actor         ENUM('patient','hospital','agent','system') NOT NULL,
+  status        ENUM('requested','confirmed','alternative','visited','no_show','canceled') NOT NULL,
+  note          TEXT NULL,
+  KEY ix_be_booking (booking_id, at),
+  CONSTRAINT fk_be_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='예약 상태 이력';
+
+CREATE TABLE booking_answers (
+  booking_id    BIGINT UNSIGNED NOT NULL,
+  field_key     VARCHAR(50) NOT NULL,
+  value         VARBINARY(4096) NOT NULL,           -- 암호화
+  is_sensitive  BOOLEAN NOT NULL DEFAULT FALSE,
+  consent_id    BIGINT UNSIGNED NULL,               -- is_sensitive 면 필수
+  PRIMARY KEY (booking_id, field_key),
+  CHECK (is_sensitive = FALSE OR consent_id IS NOT NULL),
+  CONSTRAINT fk_ba_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ba_consent FOREIGN KEY (consent_id) REFERENCES consents(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 병원 사전 질문 답변';
+
+CREATE TABLE slot_rules (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  weekday       TINYINT NOT NULL,                   -- 월=0 … 일=6
+  time          TIME NOT NULL,
+  PRIMARY KEY (hospital_id, weekday, time),
+  CHECK (weekday BETWEEN 0 AND 6),
+  CONSTRAINT fk_sr_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='기본 예약 시간';
+
+CREATE TABLE slot_overrides (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  date          DATE NOT NULL,
+  time          TIME NOT NULL,
+  open          BOOLEAN NOT NULL,                   -- TRUE 추가, FALSE 닫음
+  PRIMARY KEY (hospital_id, date, time),
+  CONSTRAINT fk_so_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='날짜별 예약 시간 예외';
+
+CREATE TABLE waitlist (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  date          DATE NOT NULL,
+  procedure_id  BIGINT UNSIGNED NOT NULL,
+  user_id       BIGINT UNSIGNED NOT NULL,
+  notified_at   DATETIME NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_wait_slot (hospital_id, date, notified_at),
+  CONSTRAINT fk_wait_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id),
+  CONSTRAINT fk_wait_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id),
+  CONSTRAINT fk_wait_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='대기 명단';
+
+CREATE TABLE notices (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  booking_id    BIGINT UNSIGNED NOT NULL,
+  kind          VARCHAR(20) NOT NULL,               -- late | arrived
+  minutes       SMALLINT NULL,
+  message       TEXT NULL,
+  read_at       DATETIME NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_notice_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='환자 → 병원 지각·도착 알림';
+
+-- ───────── AI 전화·문자 (비파트너) ─────────
+CREATE TABLE call_requests (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT UNSIGNED NULL,               -- API 로 들어온 요청은 비어 있을 수 있음
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  procedure_id  BIGINT UNSIGNED NULL,
+  payload       JSON NOT NULL,                      -- 검증된 요청 (prompt.validate 결과)
+  status        ENUM('draft','queued','calling','done','failed','blocked') NOT NULL DEFAULT 'draft',
+  attempts      SMALLINT NOT NULL DEFAULT 0,
+  next_at       DATETIME NULL,
+  approved_at   DATETIME NULL,                      -- 사용자가 통화(통화료·대리 문의)를 승인한 시각
+  outcome       JSON NULL,
+  note          VARCHAR(500) NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_cr_queue (status, next_at),
+  KEY ix_cr_user (user_id),
+  CONSTRAINT fk_cr_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_cr_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id),
+  CONSTRAINT fk_cr_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='비파트너 AI 전화 요청 (MVP requests)';
+
+CREATE TABLE calls (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  call_request_id BIGINT UNSIGNED NOT NULL,
+  kat_request_id  VARCHAR(100) NOT NULL,
+  status          VARCHAR(30) NOT NULL DEFAULT 'DIALING',  -- DIALING 또는 KAT 상태
+  analysis_status VARCHAR(30) NULL,
+  call_history_id VARCHAR(100) NULL,
+  phone           VARCHAR(40) NOT NULL,
+  prompt          MEDIUMTEXT NOT NULL,              -- 이 통화에 쓴 지시문 (감사용)
+  transcript      JSON NULL,
+  found_by        VARCHAR(30) NULL,
+  started_at      DATETIME NOT NULL,
+  ended_at        DATETIME NULL,
+  fetch_deadline  DATETIME NULL,
+  retain_until    DATE NULL,                        -- 대화 기록 파기 기준일
+  UNIQUE KEY uq_kat_request (kat_request_id),
+  KEY ix_call_status (status, started_at),
+  CONSTRAINT fk_call_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 통화 기록';
+
+CREATE TABLE hospital_messages (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  call_request_id BIGINT UNSIGNED NOT NULL,
+  hospital_id     BIGINT UNSIGNED NOT NULL,
+  direction       ENUM('out','in') NOT NULL,
+  phone           VARCHAR(40) NOT NULL,
+  content         TEXT NOT NULL,
+  status          ENUM('mock','sent','blocked','received') NOT NULL,
+  chat_room_id    VARCHAR(100) NULL,
+  kat_chat_id     VARCHAR(100) NULL,                -- 웹훅 재전송 중복 방지
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_kat_chat (kat_chat_id),
+  KEY ix_msg_request (call_request_id, direction),
+  CONSTRAINT fk_msg_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id),
+  CONSTRAINT fk_msg_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원과 주고받은 문자';
+
+-- ───────── 에이전트·운영 ─────────
+-- booking_id 와 call_request_id 중 정확히 하나. (CHECK 에 쓰는 FK 컬럼은 MySQL 제약상 ON DELETE 동작을 둘 수 없음)
+CREATE TABLE agent_events (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  booking_id      BIGINT UNSIGNED NULL,
+  call_request_id BIGINT UNSIGNED NULL,
+  summary         VARCHAR(300) NOT NULL,
+  detail          JSON NOT NULL,
+  attempts        SMALLINT NOT NULL DEFAULT 0,
+  handled_at      DATETIME NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CHECK ((booking_id IS NULL) <> (call_request_id IS NULL)),
+  KEY ix_ae_pending (handled_at, id),
+  CONSTRAINT fk_ae_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
+  CONSTRAINT fk_ae_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='대화 밖에서 생긴 일 (에이전트를 깨움)';
+
+CREATE TABLE followups (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  booking_id      BIGINT UNSIGNED NULL,
+  call_request_id BIGINT UNSIGNED NULL,
+  kind            VARCHAR(30) NOT NULL,
+  at              DATETIME NOT NULL,                -- 예약 일시 (바뀌면 새로 보냄)
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CHECK ((booking_id IS NULL) <> (call_request_id IS NULL)),
+  UNIQUE KEY uq_followup (booking_id, call_request_id, kind, at),
+  CONSTRAINT fk_fu_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
+  CONSTRAINT fk_fu_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='보낸 리마인더·경과 확인';
+
+CREATE TABLE audit_log (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  actor_type    ENUM('user','staff','admin','agent','system') NOT NULL,
+  actor_id      VARCHAR(100) NULL,
+  action        VARCHAR(50) NOT NULL,               -- view | update | delete | export …
+  target_table  VARCHAR(64) NOT NULL,
+  target_id     VARCHAR(100) NOT NULL,
+  ip            VARCHAR(45) NULL,
+  at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_audit_target (target_table, target_id),
+  KEY ix_audit_at (at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감 정보 열람·변경, 관리자 작업 기록';

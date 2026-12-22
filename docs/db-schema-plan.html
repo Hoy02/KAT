@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>운영 DB 구성안</title>
+<meta name="claude:search" content="외국인 환자 병원 예약·AI 전화 문의 서비스의 MVP 데이터베이스 스키마를 실제 운영용으로 다시 구성한 설계안입니다. 도메인별로 묶은 테이블 관계도(ERD), 지금 스키마의 문제와 고칠 방향, 테이블별 주요 컬럼, 상태 흐름, 이관 순서를 한 페이지에 담았습니다. 흰 바탕에 검은 선, 신규 테이블을 노란색으로 표시한 건축 도면 같은 문서입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#111,#ececea);--mute:light-dark(#5b5b58,#a3a39f);--con:light-dark(#d8d8d4,#34342f);--line:light-dark(#cfcfca,#3d3d39);--y:#ffe600;--yi:#111}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Hanken Grotesk","Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.1;font-weight:700;margin:0 0 14px;letter-spacing:-.01em}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.2;margin:0 0 8px}
+h3{font-size:19px;margin:28px 0 8px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{font-size:18px;max-width:72ch}
+.meta{color:var(--mute);font-size:14px;margin-bottom:22px}
+.con{background:var(--con)}
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--line);white-space:nowrap}
+nav a{color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:4px;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--con);outline:2px solid var(--ink);outline-offset:-2px}
+.scroll{overflow-x:auto}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px;max-width:80ch}
+.erd{min-width:960px;width:100%;height:auto;display:block;color:var(--ink)}
+.erd .pn{fill:none;stroke:var(--ink);stroke-width:1.5}
+.erd .pt{font-size:17px;font-weight:700;fill:var(--ink)}
+.erd .bx{stroke:var(--ink);stroke-width:1.2}
+.erd .nm{font-size:14px;font-weight:700}
+.erd .sb{font-size:11.5px}
+.erd .ed{stroke:var(--ink);stroke-width:1.4;fill:none}
+.erd .el{font-size:12px;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:5px}
+.must{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0;margin-top:26px;border-top:2px solid var(--ink)}
+.must div{padding:16px 20px 6px 0}
+.must b{display:block;font-size:18px;margin-bottom:4px}
+.must span{color:var(--mute);font-size:15px}
+.mk{display:inline-block;background:var(--y);color:var(--yi);padding:0 6px;border-radius:2px;font-weight:700}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--mute);font-weight:500;border-bottom:2px solid var(--ink)}
+td:first-child{font-weight:700;white-space:nowrap}
+code{font:13.5px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.tag{font-size:12.5px;padding:1px 6px;border-radius:2px;white-space:nowrap;font-weight:500}
+.t-n{background:var(--y);color:var(--yi)}.t-c{background:var(--con)}.t-k{border:1px solid var(--line)}.t-s{border:1.5px dashed var(--ink)}
+.dom{margin-top:34px}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 4px}
+.st{padding:8px 12px;border:1.5px solid var(--ink);border-radius:4px;font-size:15px;background:var(--bg)}
+.st small{display:block;color:var(--mute);font-size:12.5px}
+.st.end{background:var(--con)}
+.ar{color:var(--mute)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:18px 0 0;display:grid;gap:0}
+.steps li{counter-increment:s;display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;padding:16px 0;border-top:1px solid var(--line)}
+.steps li::before{content:counter(s);font-size:32px;font-weight:700;line-height:1}
+.steps b{display:block;font-size:18px}
+.note{border-left:3px solid var(--ink);padding:4px 0 4px 16px;margin:14px 0;max-width:80ch}
+ul{padding-left:20px;max-width:80ch}li{margin-bottom:6px}
+footer{color:var(--mute);font-size:14px}
+html{scroll-padding-top:20px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6.5em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;color:var(--mute);font-weight:500;font-size:12.5px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="in">
+<h1>MVP 테이블 12개를 운영용 25개로 나누고, 병원·회원 데이터의 기준을 DB 하나로 모읍니다</h1>
+<p class="lead">지금 스키마는 테스트 콘솔에서 흐름을 확인하는 데는 충분합니다. 다만 실제 환자를 받으려면 병원 정보의 기준 데이터, 동의 이력, 민감 정보 분리, 계정 인증이 먼저 있어야 합니다. 아래 관계도는 제안하는 운영 스키마 전체입니다.</p>
+<div class="meta">기준: <code>mvp/db.py</code> 스키마와 <code>mvp.db</code> (2026-12-22 확인) · 사내 설계 검토용 초안</div>
+
+<figure>
+<div class="scroll"><svg class="erd" id="erd" viewBox="0 0 1200 712" role="img" aria-label="제안 스키마 관계도. 회원·동의와 에이전트·운영이 위에, 파트너 예약과 AI 연락이 가운데, 병원 마스터가 아래에 있고, 예약과 AI 연락은 모두 병원을 참조합니다."></svg></div>
+<figcaption>위에서 아래로 환자 → 요청(파트너 예약 / AI 전화·문자) → 병원 순서로 참조합니다. 노란 상자는 신규, 회색은 MVP 테이블을 바꾼 것, 흰 상자는 그대로 쓰는 것, 점선 테두리는 암호화·접근 기록이 필요한 민감 정보입니다.</figcaption>
+</figure>
+
+<div class="must">
+<div><b>병원 기준 데이터를 DB로</b><span>지금은 CSV·코드 상수·두 테이블에 흩어져 있고 id를 코드에서 맞춥니다. HIRA 요양기관기호(ykiho)를 고유키로 한 <code>hospitals</code> 하나로 모읍니다.</span></div>
+<div><b>동의·민감 정보를 분리</b><span>동의는 0/1 컬럼 대신 버전·시각이 남는 이력으로, 건강 정보와 사전 질문 답변은 별도 테이블에서 암호화합니다.</span></div>
+<div><b>인증과 참조 무결성</b><span>회원 로그인과 병원 관리자 화면에 인증을 붙이고, <code>'P-3'</code>·<code>'C-5'</code> 같은 문자열 참조를 외래키로 바꿉니다.</span></div>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="섹션">
+<a href="#issues">고칠 점 7가지</a><a href="#hospital">병원 데이터 통합</a><a href="#tables">테이블 정의</a><a href="#flows">상태 흐름</a><a href="#migrate">이관 순서</a><a href="#open">결정이 필요한 것</a>
+</nav>
+
+<section class="band" id="issues">
+<div class="in">
+<h2>지금 스키마에서 운영 전에 고칠 점 7가지</h2>
+<p>모두 현재 코드와 DB에서 확인한 내용입니다. 왼쪽이 지금 상태, 오른쪽이 운영안입니다.</p>
+<div class="scroll"><table class="stack" id="issueT"><thead><tr><th>항목</th><th>지금 (MVP)</th><th>운영안</th></tr></thead><tbody></tbody></table></div>
+</div>
+</section>
+
+<section class="band con" id="hospital">
+<div class="in">
+<h2>병원 정보는 세 군데에서 한 테이블로 모입니다</h2>
+<p>가장 큰 구조 변경입니다. 지금은 에이전트가 CSV에서 병원 목록을 읽고, 전화를 걸 때 <code>hospitals</code>에 행을 만들고, 파트너 정보는 FK가 없는 <code>partner_profiles</code>에 둡니다. 세 곳의 id가 같다는 것은 코드(<code>301 + 순번</code>)만 보장합니다.</p>
+<figure>
+<div class="scroll"><svg class="erd" viewBox="0 0 1000 300" style="min-width:720px" role="img" aria-label="지금은 CSV, hospitals 테이블, partner_profiles 세 곳이 id를 코드로만 맞추고, 운영안에서는 ykiho를 고유키로 한 hospitals 하나를 파트너 설정·시술 가격·의료진·영업시간이 외래키로 참조합니다.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="currentColor" font-size="17" font-weight="700"><text x="20" y="28">지금</text><text x="540" y="28">운영안</text></g>
+<g fill="none" stroke="currentColor" stroke-width="1.3">
+<rect x="20" y="52" width="210" height="62" rx="3"/><rect x="20" y="138" width="210" height="62" rx="3"/><rect x="20" y="224" width="210" height="62" rx="3"/>
+<path d="M230 83 C300 83 300 169 230 169" stroke-dasharray="5 4"/><path d="M230 169 C300 169 300 255 230 255" stroke-dasharray="5 4"/>
+<line x1="470" y1="150" x2="520" y2="150" marker-end="url(#a2)"/>
+</g>
+<g fill="currentColor" font-size="14"><text x="34" y="78" font-weight="700">data/hira_sample10.csv</text><text x="34" y="98" font-size="12">주소·좌표·진료과 (코드가 읽음)</text>
+<text x="34" y="164" font-weight="700">hospitals</text><text x="34" y="184" font-size="12">전화·영업시간·수신거부</text>
+<text x="34" y="250" font-weight="700">partner_profiles</text><text x="34" y="270" font-size="12">가격·의료진·정책 JSON</text>
+<text x="300" y="126" font-size="12">id를 코드에서 맞춤</text><text x="300" y="214" font-size="12">FK 없음</text></g>
+<rect x="680" y="118" width="190" height="64" rx="3" fill="#ffe600" stroke="currentColor" stroke-width="1.5"/>
+<text x="775" y="146" text-anchor="middle" font-size="15" font-weight="700" fill="#111">hospitals</text><text x="775" y="166" text-anchor="middle" font-size="12" fill="#111">ykiho UNIQUE</text>
+<g fill="none" stroke="currentColor" stroke-width="1.3">
+<rect x="550" y="40" width="150" height="40" rx="3"/><rect x="840" y="40" width="150" height="40" rx="3"/><rect x="550" y="220" width="150" height="40" rx="3"/><rect x="840" y="220" width="150" height="40" rx="3"/>
+<line x1="640" y1="80" x2="720" y2="118" marker-end="url(#a2)"/><line x1="900" y1="80" x2="830" y2="118" marker-end="url(#a2)"/>
+<line x1="640" y1="220" x2="720" y2="182" marker-end="url(#a2)"/><line x1="900" y1="220" x2="830" y2="182" marker-end="url(#a2)"/>
+</g>
+<g fill="currentColor" font-size="13" text-anchor="middle"><text x="625" y="65">partner_settings</text><text x="915" y="65">hospital_procedures</text><text x="625" y="245">doctors</text><text x="915" y="245">hospital_hours</text>
+<text x="775" y="206" font-size="12">모두 hospital_id FK</text></g>
+</svg></div>
+<figcaption>운영안에서는 HIRA 데이터를 다시 받아도 ykiho로 같은 병원을 찾아 갱신합니다. 파트너 계약 여부는 <code>hospitals.partner_status</code> 한 컬럼으로 판단합니다.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="tables">
+<div class="in">
+<h2>테이블 정의: 도메인 5개, 25개 테이블</h2>
+<p>주요 컬럼만 적었습니다. 모든 테이블에 <code>created_at</code>을 두고, 시각은 모두 UTC <code>timestamptz</code>로 저장합니다. <span class="tag t-n">신규</span> <span class="tag t-c">변경</span> <span class="tag t-k">유지</span> <span class="tag t-s">민감</span></p>
+<div id="doms"></div>
+</div>
+</section>
+
+<section class="band con" id="flows">
+<div class="in">
+<h2>상태 흐름은 그대로 두고, 바뀐 기록을 이력 테이블에 남깁니다</h2>
+<p>MVP의 상태 값은 운영에서도 그대로 씁니다. 다만 예약 이력은 JSON 컬럼 대신 <code>booking_events</code>에 한 줄씩 쌓고, 상태 값은 DB의 CHECK 제약으로 막습니다.</p>
+<h3>파트너 예약 (bookings)</h3>
+<div class="flow" id="f1"></div>
+<h3>비파트너 AI 전화 요청 (call_requests)</h3>
+<div class="flow" id="f2"></div>
+<p style="margin-top:14px;font-size:15px">수신거부 병원은 발신 전에 <code>contact_optouts</code>를 확인해 <b>blocked</b>로 끝냅니다. 운영안에서는 거부 시각·채널·기록자가 남아 분쟁 시 근거가 됩니다.</p>
+</div>
+</section>
+
+<section class="band" id="migrate">
+<div class="in">
+<h2>이관은 네 단계로, 서비스를 멈추지 않고 진행합니다</h2>
+<ol class="steps" id="steps"></ol>
+</div>
+</section>
+
+<section class="band con" id="open">
+<div class="in">
+<h2>설계 전에 결정하거나 확인할 것</h2>
+<ul id="openL"></ul>
+<p class="note">개인정보 보관 기간, 민감정보 처리, 외국인 환자 유치 관련 등록 요건 같은 법령 사항은 <b>법무 검토가 필요</b>합니다. 이 문서의 법령 관련 언급은 실제 법령 원문과 대조 확인이 필요합니다.</p>
+</div>
+</section>
+
+<footer class="band"><div class="in">이 구성안은 현재 저장소의 MVP 코드를 읽고 작성한 초안입니다. 테이블 이름과 컬럼은 개발팀 검토 후 확정합니다.</div></footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ── 관계도 ──
+// s: n 신규, c 변경, k 유지 / x: 민감
+const P=[
+ {t:'회원·동의',x:20,y:10,w:570,tb:[['user_logins','n'],['consents','n'],['health_profiles','n',1],['users','c']]},
+ {t:'에이전트·운영',x:610,y:10,w:570,tb:[['agent_events','c'],['followups','c'],['audit_log','n']]},
+ {t:'파트너 예약',x:20,y:244,w:570,tb:[['bookings','c'],['booking_events','n'],['booking_answers','n',1],['slot_rules','n'],['slot_overrides','k'],['waitlist','k'],['notices','k']]},
+ {t:'AI 전화·문자 (비파트너)',x:610,y:244,w:570,tb:[['call_requests','c'],['calls','k',1],['hospital_messages','c']]},
+ {t:'병원',x:20,y:536,w:1160,tb:[['hospitals','c'],['hospital_hours','n'],['contact_optouts','n'],['procedures','n'],['hospital_procedures','n'],['doctors','n'],['partner_settings','c'],['hospital_staff','n']]}
+];
+const SB={n:'신규',c:'변경',k:'유지'},BW=170,BH=46,box={};
+let g='<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>';
+for(const p of P){
+ const per=Math.floor((p.w-15)/185),rows=Math.ceil(p.tb.length/per);p.h=44+rows*58+4;
+ g+=`<rect class="pn" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="4"/><text class="pt" x="${p.x+20}" y="${p.y+28}">${esc(p.t)}</text>`;
+ p.tb.forEach(([n,s,x],i)=>{
+  const bx=p.x+20+(i%per)*185,by=p.y+44+Math.floor(i/per)*58;box[n]={cx:bx+BW/2,top:by,bot:by+BH};
+  const fill=s==='n'?'#ffe600':s==='c'?'var(--con)':'var(--bg)',tc=s==='n'?'#111':'var(--ink)';
+  g+=`<rect class="bx" x="${bx}" y="${by}" width="${BW}" height="${BH}" rx="3" fill="${fill}"${x?' stroke-dasharray="5 3" stroke-width="2"':''}/>`+
+     `<text class="nm" x="${bx+12}" y="${by+20}" fill="${tc}">${esc(n)}</text><text class="sb" x="${bx+12}" y="${by+37}" fill="${tc}">${SB[s]}${x?' · 민감':''}</text>`;
+ });
+}
+const b=box,ln=(d,lab,lx,ly)=>`<path class="ed" d="${d}" marker-end="url(#a1)"/><text class="el" x="${lx}" y="${ly}">${esc(lab)}</text>`;
+const pb=P[2].y+P[2].h,ab=P[3].y+P[3].h,ht=P[4].y;
+g+=ln(`M${b.users.cx} ${b.users.bot}V${b.bookings.top-2}`,'user_id',b.users.cx+8,206)
+ +ln(`M${b.users.cx+40} ${b.users.bot}V196H${b.call_requests.cx-30}V${b.call_requests.top-2}`,'user_id',420,190)
+ +ln(`M${b.agent_events.cx} ${b.agent_events.bot}V${b.call_requests.top-2}`,'call_request_id',b.agent_events.cx+8,150)
+ +ln(`M${b.agent_events.cx-40} ${b.agent_events.bot}V226H${b.bookings.cx+55}V${b.bookings.top-2}`,'booking_id',420,240)
+ +ln(`M305 ${pb}V${ht-2}`,'hospital_id (예약·대기·슬롯)',313,pb+38)
+ +ln(`M895 ${ab}V${ht-2}`,'hospital_id (요청·문자)',903,ab+90);
+document.getElementById('erd').innerHTML=g;
+
+// ── 고칠 점 ──
+const I=[
+ ['병원 기준 데이터','CSV + 코드 상수(영업시간·가격 샘플) + hospitals + partner_profiles. id 301~310을 코드가 맞춤','hospitals 하나에 ykiho UNIQUE. 시술·가격·의료진·영업시간은 FK가 있는 하위 테이블'],
+ ['동의 기록','users에 consent_terms 등 0/1 컬럼 4개. 어느 버전 약관에 언제 동의했는지 남지 않음','consents: 종류·약관 버전·동의 시각·철회 시각을 행으로 쌓음'],
+ ['민감 정보','건강 관련 사전 질문 답변이 bookings.answers JSON에, 환자 프로필 전체가 bookings.patient JSON에 복사됨','booking_answers·health_profiles로 분리해 컬럼 암호화. 예약에는 최소 스냅숏만. 열람은 audit_log에 기록'],
+ ['인증','회원 로그인은 회원 id만으로 됨(web.py에 shortcut으로 표시). 병원 관리자 API(/api/admin)는 인증 없음','user_logins(비밀번호 해시·소셜 로그인), hospital_staff(병원별 관리자 계정·역할)'],
+ ['참조 무결성','agent_events·hospital_messages·followups가 \'P-3\'·\'C-5\' 문자열로 대상을 가리킴. 조인도 문자열 결합','booking_id·call_request_id 외래키 둘 중 하나만 채우는 CHECK 제약'],
+ ['수신거부','hospitals.opted_out 0/1. 언제 누가 어떤 경로로 거부했는지 없음','contact_optouts: 채널(전화·문자)·시각·사유·기록자, 해제 이력'],
+ ['저장소·시각','SQLite 한 파일에 웹·서버·워커가 함께 씀. CURRENT_TIMESTAMP 문자열과 ISO 문자열이 섞임. 예약은 date·time 텍스트','PostgreSQL 권장(동시 쓰기·백업·접근 권한). 시각은 timestamptz, 예약은 starts_at 하나로']
+];
+document.querySelector('#issueT tbody').innerHTML=I.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+
+// ── 테이블 정의 ──
+const T={n:['t-n','신규'],c:['t-c','변경'],k:['t-k','유지']};
+const D=[
+ ['회원·동의',[
+  ['users','c',0,'id, email UNIQUE, name, name_en, nationality, preferred_lang, korean_level, gender, age_group, phone, stay_area, stay_from, stay_to, updated_at, deleted_at','동의 컬럼 4개를 consents로 옮김. 탈퇴는 deleted_at 표시 후 보관 기간이 지나면 파기'],
+  ['user_logins','n',0,'user_id, provider (email·google·apple), subject, password_hash, last_login_at','회원 로그인 인증'],
+  ['consents','n',0,'id, user_id, kind (terms·privacy·health·marketing), version, agreed_at, withdrawn_at, channel','동의 이력. 최신 행이 현재 상태'],
+  ['health_profiles','n',1,'user_id PK, allergies, medications, prev_procedures, consent_id, retain_until','암호화. 민감정보 동의가 있을 때만 저장 (tool-backlog의 remember_patient 대비)']]],
+ ['병원',[
+  ['hospitals','c',0,'id, ykiho UNIQUE, name, name_en, address, gu, dong, lat, lng, phone, homepage, departments, partner_status (none·pending·active·ended), source, source_synced_at','CSV·partner_profiles 통합. opted_out은 contact_optouts로 이동'],
+  ['hospital_hours','n',0,'hospital_id, weekday, open_time, close_time','closed_days 문자열 대체. 쉬는 요일은 행이 없음'],
+  ['contact_optouts','n',0,'id, hospital_id, channel (call·sms·all), opted_out_at, reason, recorded_by, revoked_at','AI 전화·문자 발신 전 필수 확인'],
+  ['procedures','n',0,'id, code, name_ko, name_en, summary, downtime_days, min_interval_days, caution, source, reviewed_by, reviewed_at','코드 상수 PROCEDURE_CARDS 대체. 의료 자문 검수일 기록'],
+  ['hospital_procedures','n',0,'hospital_id, procedure_id, price_min, price_max, price_note, source (partner·call·web), verified_at','가격 비교(compare_hospitals)에 쓰는 정규화된 가격'],
+  ['doctors','n',0,'id, hospital_id, display_name, specialty, career','partner_profiles JSON의 doctors 분리'],
+  ['partner_settings','c',0,'hospital_id PK, interpreter_langs, prepare, cancel_policy, required_fields JSON, notes JSON, updated_at','partner_profiles에서 이름만 바꾸고 자유 문구는 JSON 유지'],
+  ['hospital_staff','n',0,'id, hospital_id, email, password_hash, role (owner·staff), last_login_at','병원 관리자 화면 계정']]],
+ ['파트너 예약',[
+  ['bookings','c',0,'id, user_id NOT NULL, hospital_id, procedure_id, starts_at, status, offer JSON, message, patient_snapshot JSON, updated_at','date·time → starts_at. history·answers 분리. 같은 시각 중복 방지 UNIQUE 인덱스 유지'],
+  ['booking_events','n',0,'id, booking_id, at, actor (patient·hospital·agent·system), status, note','history JSON 대체'],
+  ['booking_answers','n',1,'booking_id, field_key, value, sensitive, consent_id','answers JSON 분리. 민감 항목은 암호화'],
+  ['slot_rules','n',0,'hospital_id, weekday, time','코드 상수 PARTNER_SLOTS 대체'],
+  ['slot_overrides','k',0,'hospital_id, date, time, open','그대로'],
+  ['waitlist','k',0,'id, hospital_id, date, procedure_id, user_id, notified_at','procedure 텍스트 → procedure_id'],
+  ['notices','k',0,'id, booking_id, kind, minutes, message, read_at','그대로']]],
+ ['AI 전화·문자 (비파트너)',[
+  ['call_requests','c',0,'id, user_id, hospital_id, procedure_id, payload JSON, status, attempts, next_at, approved_at, outcome JSON, note','requests에서 이름 변경'],
+  ['calls','k',1,'id, call_request_id, kat_request_id UNIQUE, status, phone, prompt, transcript, started_at, ended_at, retain_until','통화 대화 기록은 보관 기간을 두고 파기'],
+  ['hospital_messages','c',0,'id, call_request_id, hospital_id, direction, phone, content, status, kat_chat_id UNIQUE','ref 문자열 → call_request_id']]],
+ ['에이전트·운영',[
+  ['agent_events','c',0,'id, booking_id, call_request_id, summary, detail JSON, attempts, handled_at','ref 문자열 대체. 두 FK 중 하나만 채움 (CHECK)'],
+  ['followups','c',0,'booking_id, call_request_id, kind, at','같은 예약·종류·일시는 한 번만 (UNIQUE)'],
+  ['audit_log','n',0,'id, actor_type, actor_id, action, target_table, target_id, at, ip','민감 정보 열람·변경, 관리자 작업 기록']]]
+];
+document.getElementById('doms').innerHTML=D.map(([d,rows])=>`<div class="dom"><h3>${esc(d)}</h3><div class="scroll"><table class="stack"><thead><tr><th>테이블</th><th>구분</th><th>주요 컬럼</th><th>메모</th></tr></thead><tbody>${
+ rows.map(([n,s,x,c,m])=>`<tr><td><code>${esc(n)}</code></td><td><span class="tag ${T[s][0]}">${T[s][1]}</span>${x?' <span class="tag t-s">민감</span>':''}</td><td><code>${esc(c)}</code></td><td>${esc(m)}</td></tr>`).join('')
+}</tbody></table></div></div>`).join('');
+
+// ── 상태 흐름 ──
+const fl=a=>a.map(([s,k,e])=>`<span class="st${e?' end':''}">${esc(s)}<small>${esc(k)}</small></span>`).join('<span class="ar" aria-hidden="true">→</span>');
+document.getElementById('f1').innerHTML=fl([['requested','환자 요청'],['confirmed','병원 확정'],['visited · no_show','방문 / 노쇼',1]])+'<span class="ar">　또는　</span>'+fl([['alternative','병원이 다른 시간 제안'],['requested','환자가 고름']])+'<span class="ar">　언제든　</span>'+fl([['canceled','취소',1]]);
+document.getElementById('f2').innerHTML=fl([['draft','요청 작성'],['queued','사용자 승인'],['calling','발신 중'],['done · failed · blocked','결과',1]]);
+
+// ── 이관 순서 ──
+const S=[
+ ['병원 마스터부터 옮기기','hospitals에 ykiho를 추가하고 CSV 10곳과 partner_profiles를 합칩니다. 에이전트가 CSV 대신 DB를 읽게 바꿉니다. 지금 DB의 hospitals 10행(id 301~310)은 id를 유지해 기존 예약·요청이 끊기지 않게 합니다.'],
+ ['참조를 외래키로','agent_events·hospital_messages·followups에 FK 컬럼을 추가하고 \'P-n\'·\'C-n\' 값에서 채운 뒤, ref 컬럼을 지웁니다.'],
+ ['동의·민감 정보 분리','users의 동의 컬럼을 consents로, bookings의 answers·history를 booking_answers·booking_events로 옮기고 암호화를 적용합니다. 이 단계가 끝나야 실제 환자 데이터를 받습니다.'],
+ ['인증과 저장소 전환','user_logins·hospital_staff로 로그인을 붙이고, PostgreSQL로 옮겨 백업·접근 권한·audit_log를 켭니다.']
+];
+document.getElementById('steps').innerHTML=S.map(([t,d])=>`<li><div><b>${esc(t)}</b>${esc(d)}</div></li>`).join('');
+
+// ── 결정이 필요한 것 ──
+const O=[
+ 'PostgreSQL로 옮길지, 초기에는 SQLite를 유지할지. 웹 콘솔·API 서버·발신 워커가 동시에 쓰는 구조라 운영에서는 PostgreSQL을 권장합니다.',
+ '환자와 에이전트의 대화 내용을 DB에 남길지. 남긴다면 보관 기간과 민감 정보 마스킹 기준이 필요합니다.',
+ 'HIRA 병원 데이터를 얼마나 자주 다시 받을지, 병원이 직접 고친 값(전화·영업시간)과 충돌하면 무엇을 우선할지.',
+ '가격 정보의 출처별 신뢰도. 파트너 등록 가격, AI 전화로 들은 가격, 웹에서 본 가격을 화면에서 구분해 보여 줄지.',
+ '통화 대화 기록(calls.transcript)과 사전 질문 답변의 보관 기간.',
+ '외국인 환자를 병원에 연결하는 서비스에 필요한 등록·신고 요건(의료법 및 관련 법령).'
+];
+document.getElementById('openL').innerHTML=O.map(t=>`<li>${esc(t)}</li>`).join('');
+}
+</script>
+</body>
+</html>
