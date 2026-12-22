@@ -28,6 +28,35 @@ $("#admin-login-form").addEventListener("submit", async (e) => {
     location.reload();
   } catch (err) { msg.textContent = err.message; }
 });
+$("#admin-to-signup").addEventListener("click", async () => {
+  $("#admin-login").hidden = true;
+  $("#admin-signup").hidden = false;
+  const sel = $("#admin-signup-form").elements.hospital_id;
+  const msg = $("#admin-signup-msg");
+  try {
+    const { hospitals } = await api("partners");
+    sel.length = 1;
+    for (const h of hospitals) sel.add(new Option(h.name, h.id));
+  } catch (err) { msg.textContent = err.message; }
+  sel.focus();
+});
+$("#admin-to-login").addEventListener("click", () => {
+  $("#admin-signup").hidden = true;
+  showLogin();
+});
+$("#admin-signup-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const msg = $("#admin-signup-msg");
+  if (!f.hospital_id.value) return (msg.textContent = "병원을 선택하세요", f.hospital_id.focus());
+  if (!f.email.validity.valid) return (msg.textContent = "이메일 형식을 확인하세요", f.email.focus());
+  if (f.password.value.length < 8) return (msg.textContent = "비밀번호는 8자 이상입니다", f.password.focus());
+  if (f.password.value !== f.password_confirm.value) return (msg.textContent = "비밀번호와 비밀번호 확인이 다릅니다", f.password_confirm.focus());
+  try {
+    await api("signup", { ...Object.fromEntries(new FormData(e.target)), hospital_id: Number(f.hospital_id.value) });
+    location.reload();
+  } catch (err) { msg.textContent = err.message; }
+});
 $("#admin-logout").addEventListener("click", async () => { await api("logout", {}).catch(() => {}); location.reload(); });
 
 const st = { hid: null, tab: "bookings", filter: "requested", day: today(), inbox: null, openRow: null };
@@ -371,12 +400,12 @@ $("#hospital").addEventListener("change", (e) => {
     document.querySelectorAll(".segmented__btn").forEach((x) => x.setAttribute("aria-pressed", x.dataset.filter === st.filter));
     setTab(st.tab);
   } catch (e) {
-    if (!$("#admin-login").hidden) return;  // 로그인 화면을 띄웠으면 끝
+    if (!$("#admin-login").hidden || !$("#admin-signup").hidden) return;  // 로그인 화면을 띄웠으면 끝
     $("#bookings").innerHTML = `<p class="state state--error">서버에 연결할 수 없습니다: ${esc(e.message)}</p>`;
   }
   // 새 예약 요청·알림을 받으려고 5초마다 확인 (입력 중인 제안 폼은 다시 그려도 유지)
   setInterval(() => {
-    if (document.hidden || st.tab === "profile" || !$("#admin-login").hidden) return;
+    if (document.hidden || st.tab === "profile" || !$("#admin-login").hidden || !$("#admin-signup").hidden) return;
     if (document.activeElement?.closest("tr.answer")) return;
     loadInbox();
   }, 5000);

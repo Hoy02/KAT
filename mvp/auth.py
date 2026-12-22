@@ -3,13 +3,10 @@
 - 같은 이메일로 10분 안에 5번 틀리면 10분 동안 막는다.
 - 성공·실패를 audit_log 에 남긴다 (비밀번호는 남기지 않음).
 - 관리자 세션은 서버 메모리에 둔다. shortcut: 서버를 다시 켜면 다시 로그인, 서버가 여러 대가 되면 세션을 DB 로
-
-병원 관리자 계정 만들기: python -m mvp.auth add-staff <병원 id> <이메일> [owner]   (비밀번호는 입력 창에서)
+- 병원 관리자 계정은 /admin 의 회원가입 화면에서 만든다.
 """
 
-import sys
 import time
-from getpass import getpass
 
 import pymysql
 
@@ -48,20 +45,21 @@ def login_member(path: str, email, password, ip: str | None = None) -> dict:
     return users.get(path, row["user_id"])
 
 
-def create_staff(path: str, hid: int, email, password, role: str = "staff") -> int:
+def create_staff(path: str, hid, email, password, role: str = "staff", ip: str | None = None) -> int:
+    # shortcut: 누구나 아무 파트너 병원의 관리자로 가입 가능, 외부 공개 전에 병원 확인(승인·초대) 절차 필요
     email = _email(email)
     if not users.EMAIL.fullmatch(email):
         raise ValueError("이메일 형식이 아닙니다")
     if role not in ("owner", "staff"):
         raise ValueError("role 은 owner 또는 staff 입니다")
-    if not db.one(path, "SELECT id FROM hospitals WHERE id = ? AND partner_status = 'active'", hid):
+    if not isinstance(hid, int) or isinstance(hid, bool) or not db.one(path, "SELECT id FROM hospitals WHERE id = ? AND partner_status = 'active'", hid):
         raise ValueError(f"파트너 병원이 아닙니다: {hid}")
     try:
         cur = db.run(path, "INSERT INTO hospital_staff (hospital_id, email, password_hash, role) VALUES (?, ?, ?, ?)",
                      hid, email, crypto.hash_password(password), role)
     except pymysql.err.IntegrityError:
         raise ValueError("이미 등록된 이메일입니다")
-    db.audit(path, "system", None, "create", "hospital_staff", cur.lastrowid)
+    db.audit(path, "staff", cur.lastrowid, "signup", "hospital_staff", f"hospital:{hid}", ip)
     return cur.lastrowid
 
 
@@ -95,18 +93,3 @@ def staff_session(token) -> dict | None:
 def logout_staff(token) -> None:
     _sessions.pop(token, None)
 
-
-if __name__ == "__main__":
-    from pathlib import Path
-
-    from dotenv import load_dotenv
-    import os
-    load_dotenv(Path.cwd() / ".env")
-    if len(sys.argv) in (4, 5) and sys.argv[1] == "add-staff":
-        pw = getpass("비밀번호 (8자 이상): ")
-        if pw != getpass("비밀번호 확인: "):
-            raise SystemExit("비밀번호가 서로 다릅니다")
-        sid = create_staff(os.getenv("MVP_DB") or "mysql:", int(sys.argv[2]), sys.argv[3], pw, sys.argv[4] if len(sys.argv) == 5 else "staff")
-        print(f"병원 관리자 계정을 만들었습니다 (id {sid})")
-    else:
-        print(__doc__)

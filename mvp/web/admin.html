@@ -28,6 +28,20 @@
     <label>비밀번호<input class="field" name="password" type="password" autocomplete="current-password" required></label>
     <p id="admin-login-msg" role="status"></p>
     <button type="submit" class="btn btn--primary">로그인</button>
+    <button type="button" class="btn btn--quiet" id="admin-to-signup">회원가입</button>
+  </form>
+</section>
+
+<section class="admin-login" id="admin-signup" aria-labelledby="admin-signup-title" hidden>
+  <h1 id="admin-signup-title">병원 관리자 회원가입</h1>
+  <form class="admin-login__form" id="admin-signup-form" novalidate>
+    <label>병원<select class="field" name="hospital_id" required><option value="">병원을 선택하세요</option></select></label>
+    <label>이메일<input class="field" name="email" type="email" inputmode="email" autocomplete="username" required></label>
+    <label>비밀번호 (8자 이상)<input class="field" name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>비밀번호 확인<input class="field" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p id="admin-signup-msg" role="status"></p>
+    <button type="submit" class="btn btn--primary">가입하기</button>
+    <button type="button" class="btn btn--quiet" id="admin-to-login">로그인으로 돌아가기</button>
   </form>
 </section>
 

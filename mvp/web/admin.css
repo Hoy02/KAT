@@ -48,7 +48,7 @@ body.admin { background-color: var(--color-paper-2); }
 .admin-login { max-width: 400px; margin: var(--space-xl, 48px) auto; padding: 0 16px; }
 .admin-login__form { display: grid; gap: var(--space-sm, 12px); }
 .admin-login__form label { display: grid; gap: 4px; }
-#admin-login-msg:empty { display: none; }
+#admin-login-msg:empty, #admin-signup-msg:empty { display: none; }
 .tabs--page { position: sticky; top: var(--bar-h); z-index: var(--z-sticky); max-width: var(--container); margin-inline: auto; background: var(--color-paper-2); overflow-x: auto; }
 .count:not(:empty) { margin-left: var(--space-2xs); padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-deep); font-size: var(--text-xs); }
 

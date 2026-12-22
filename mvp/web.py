@@ -190,6 +190,17 @@ def make_handler(s: Session):
                 except ValueError as e:
                     return self.send(401, {"error": str(e)})
                 return self.send(200, {"hospital_id": auth.staff_session(token)["hospital_id"]}, cookie=token)
+            if path == "/api/admin/partners" and method == "GET":  # 가입 화면의 병원 목록
+                return self.send(200, {"hospitals": [{"id": h["id"], "name": h["name"]} for h in partner.partners(s.ctx["db"])]})
+            if path == "/api/admin/signup" and method == "POST":
+                if d.get("password") != d.get("password_confirm"):
+                    return self.send(400, {"error": "비밀번호와 비밀번호 확인이 다릅니다"})
+                try:
+                    auth.create_staff(s.ctx["db"], d.get("hospital_id"), d.get("email"), d.get("password"), ip=self.client_address[0])
+                    token = auth.login_staff(s.ctx["db"], d.get("email"), d.get("password"), self.client_address[0])
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+                return self.send(200, {"hospital_id": auth.staff_session(token)["hospital_id"]}, cookie=token)
             if path == "/api/admin/logout" and method == "POST":
                 c = SimpleCookie(self.headers.get("Cookie", "")).get("admin")
                 auth.logout_staff(c.value if c else None)

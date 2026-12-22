@@ -113,6 +113,20 @@ class AdminHttp(unittest.TestCase):
         self.call("/api/admin/logout", {}, cookie=jar)
         self.assertEqual(self.call("/api/admin/hospitals", cookie=jar)[0], 401)
 
+    def test_signup_from_admin_page(self):
+        code, body, _ = self.call("/api/admin/partners")
+        self.assertEqual((code, [h["id"] for h in body["hospitals"]]), (200, [301, 302]), "가입 화면에는 파트너 병원만")
+        new = {"hospital_id": 301, "email": "new@example.com", "password": PASSWORD, "password_confirm": PASSWORD}
+        self.assertEqual(self.call("/api/admin/signup", {**new, "password_confirm": "different-1"})[0], 400)
+        self.assertEqual(self.call("/api/admin/signup", {**new, "hospital_id": 303})[0], 400, "비파트너 병원은 불가")
+        self.assertEqual(self.call("/api/admin/signup", {**new, "hospital_id": "301"})[0], 400)
+        code, body, cookie = self.call("/api/admin/signup", new)
+        self.assertEqual((code, body["hospital_id"]), (200, 301))
+        jar = cookie.split(";")[0]
+        self.assertEqual([h["id"] for h in self.call("/api/admin/hospitals", cookie=jar)[1]["hospitals"]], [301], "가입하면 바로 로그인")
+        self.assertEqual(self.call("/api/admin/signup", new)[0], 400, "같은 이메일 두 번 불가")
+        self.assertTrue(db.one(self.db, "SELECT 1 AS x FROM audit_log WHERE action = 'signup'"))
+
 
 if __name__ == "__main__":
     unittest.main()

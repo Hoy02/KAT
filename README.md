@@ -81,7 +81,6 @@ cp .env.example .env    # 값 채우기 (.env 는 커밋·공유하지 마세요
 mysqlsh --sql -u <사용자> -D ai-call -f docs/schema_mysql.sql   # 테이블 생성 (있던 테이블은 지우고 새로 만듦)
 python -m mvp.seed_mysql                                        # 샘플 병원·시술·파트너 정보 적재
 python -m mvp.crypto newkey                                     # 나온 값을 .env 의 MVP_DATA_KEY 에
-python -m mvp.auth add-staff 302 staff@example.com              # 병원 관리자 계정 (비밀번호는 입력 받음)
 ```
 
 저장소는 MySQL 8.0 입니다 (`.env` 의 `MYSQL_*`, `MVP_DB=mysql:ai-call`). 테스트(`python -m unittest discover -s tests -t .`)는 별도 스키마 `ai-call_test` 를 만들어 씁니다.
@@ -95,7 +94,7 @@ python -m mvp.web
 ```
 
 - http://localhost:5173 : 환자 화면. 가입(샘플 채우기 가능) 후 채팅합니다. 오른쪽에 툴 호출 기록, 내 예약, 환자 프로필이 있습니다.
-- http://localhost:5173/admin : 파트너 병원 관리자 대시보드 (예약 요청 처리, 예약 가능 시간, 병원 정보·예약 후 안내 등록). `add-staff` 로 만든 계정으로 로그인하며, 자기 병원만 보입니다.
+- http://localhost:5173/admin : 파트너 병원 관리자 대시보드 (예약 요청 처리, 예약 가능 시간, 병원 정보·예약 후 안내 등록). 처음 들어가면 로그인 화면이 뜨고, **회원가입**에서 병원을 고르고 이메일·비밀번호로 관리자 계정을 만듭니다. 로그인하면 자기 병원만 보입니다.
 - "내 예약" 탭의 **테스트 시계**(+3시간, +1일)로 리마인더와 경과 확인을 바로 볼 수 있고, **병원 문자 도착 흉내**로 병원 답장을 시험할 수 있습니다.
 - 내 PC(127.0.0.1)에서만 열립니다. 이 단계에서는 실제 전화·문자가 나가지 않습니다(전화는 대기열에만, 문자는 모의 발송).
 
