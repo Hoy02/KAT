@@ -59,7 +59,7 @@ function setBusy(on) {
   if (on && !typing) {
     typing = document.createElement("div");
     typing.className = "typing";
-    typing.innerHTML = "<span></span><span></span><span></span> 에이전트가 생각하는 중";
+    typing.innerHTML = "<span></span><span></span><span></span><em>에이전트가 생각하는 중</em>";
     stream.append(typing);
     stream.scrollTop = stream.scrollHeight;
   } else if (!on && typing) {
@@ -322,6 +322,17 @@ $("#reset").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- 회원가입·로그인
 const signup = $("#signup"), signupForm = $("#signup-form"), signupMsg = $("#signup-msg");
+
+// 로그인·회원가입 전환 (세그먼트 컨트롤)
+const seg = $(".seg");
+seg.addEventListener("click", (e) => {
+  const b = e.target.closest(".seg__btn");
+  if (!b) return;
+  seg.dataset.mode = b.dataset.auth;
+  for (const x of seg.querySelectorAll(".seg__btn")) x.setAttribute("aria-pressed", x === b);
+  $("#login-form").hidden = b.dataset.auth !== "login";
+  signupForm.hidden = b.dataset.auth !== "signup";
+});
 
 function showAccount(user) {
   $(".phone").classList.toggle("is-guest", !user);

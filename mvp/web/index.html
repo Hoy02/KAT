@@ -30,26 +30,31 @@
 <main class="shell" data-view="chat">
   <div class="stage">
   <section class="pane pane--chat phone" aria-labelledby="chat-title">
-    <div class="phone__status" aria-hidden="true"><span class="mono" id="phone-time">9:41</span><span class="phone__island"></span><span class="phone__signal"><i></i><i></i><i></i><i></i></span></div>
+    <div class="phone__status" aria-hidden="true"><span class="mono" id="phone-time">9:41</span><span class="phone__island"></span><span class="phone__sys"><span class="phone__signal"><i></i><i></i><i></i><i></i></span><svg class="phone__wifi" viewBox="0 0 16 12" width="16" height="12"><path d="M8 11.5 5.6 9a3.4 3.4 0 0 1 4.8 0L8 11.5Zm-4.2-4.3L2.6 6a7.6 7.6 0 0 1 10.8 0l-1.2 1.2a5.9 5.9 0 0 0-8.4 0ZM1 4.4-.2 3.2a11.6 11.6 0 0 1 16.4 0L15 4.4a10 10 0 0 0-14 0Z" fill="currentColor"/></svg><span class="phone__battery"><i></i></span></span></div>
     <header class="phone__head">
-      <span class="phone__avatar" aria-hidden="true">K</span>
-      <div><h1 class="phone__title" id="chat-title">AI 컨시어지</h1><small class="muted">K-뷰티 병원 찾기·예약</small></div>
+      <span class="phone__avatar" aria-hidden="true">K<i class="phone__online"></i></span>
+      <div><h1 class="phone__title" id="chat-title">AI 컨시어지</h1><small class="muted">온라인 · K-뷰티 병원 찾기·예약</small></div>
       <button type="button" class="linkbtn phone__logout" id="logout" hidden>로그아웃</button>
     </header>
     <section class="signup" id="signup" aria-labelledby="signup-title" hidden>
-      <h2 id="signup-title">가입하고 시작하기</h2>
-      <p class="muted">에이전트가 병원을 찾고 예약할 때 쓰는 정보입니다. 실제 개인정보는 넣지 마세요.</p>
-      <form class="profile signup__form" id="login-form" novalidate>
-        <h3>이미 가입했어요</h3>
+      <div class="signup__hero">
+        <span class="signup__logo" aria-hidden="true">K</span>
+        <h2 id="signup-title">반가워요!<br>AI 컨시어지예요</h2>
+        <p class="muted">병원 찾기부터 예약까지 대신 해 드려요. 테스트 화면이니 실제 개인정보는 넣지 마세요.</p>
+      </div>
+      <div class="seg" role="group" aria-label="로그인 또는 회원가입" data-mode="login">
+        <button type="button" class="seg__btn" data-auth="login" aria-pressed="true">로그인</button>
+        <button type="button" class="seg__btn" data-auth="signup" aria-pressed="false">회원가입</button>
+      </div>
+      <form class="profile signup__form auth-pane" id="login-form" novalidate>
         <div class="profile__grid">
           <label class="profile__wide">이메일<input name="email" type="email" inputmode="email" autocomplete="username" required></label>
           <label class="profile__wide">비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
         </div>
         <p class="profile__msg" id="login-msg" role="status"></p>
-        <div class="profile__actions"><button type="submit" class="btn btn--primary">로그인</button></div>
+        <div class="profile__actions"><button type="submit" class="btn btn--primary btn--block">로그인</button></div>
       </form>
-      <h3>처음이에요</h3>
-      <form class="profile signup__form" id="signup-form" novalidate>
+      <form class="profile signup__form auth-pane" id="signup-form" novalidate hidden>
         <div class="profile__grid">
           <label>이름 (필수)<input name="name" autocomplete="off" required></label>
           <label>영문 이름<input name="name_en" autocomplete="off"></label>
@@ -80,7 +85,9 @@
       </form>
     </section>
     <div class="stream" id="stream" aria-live="polite">
+      <p class="daypill">오늘</p>
       <div class="empty" id="chat-empty">
+        <span class="empty__orb" aria-hidden="true">K</span>
         <h2><span id="empty-name">에밀리</span>가 되어 말을 걸어 보세요</h2>
         <p>툴 이름은 말하지 않아도 됩니다. 에이전트가 대화를 보고 고르는지 확인하는 화면입니다.</p>
         <div class="examples" role="group" aria-label="예시 문장">
@@ -94,7 +101,7 @@
     <form class="composer" id="composer">
       <label class="visually-hidden" for="input">메시지</label>
       <textarea id="input" name="message" rows="1" autocomplete="off" placeholder="메시지를 입력하세요" title="Enter 전송, Shift+Enter 줄바꿈" required></textarea>
-      <button type="submit" class="btn btn--primary" id="send">보내기</button>
+      <button type="submit" class="btn btn--primary composer__send" id="send" aria-label="보내기"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 16V4m0 0-5 5m5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     </form>
     <span class="phone__home" aria-hidden="true"></span>
   </section>

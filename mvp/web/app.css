@@ -218,6 +218,105 @@ body { min-height: 100dvh; }
 .note--push { align-self: flex-start; max-width: 68ch; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-input); background: var(--color-accent-soft); color: var(--color-ink); }
 .panel__note a { color: var(--color-accent-deep); }
 
+/* ============================================================ 모바일 앱 화면 + 모션
+ * 폰 안만 바꾼다. 움직임은 base.css 의 prefers-reduced-motion 규칙이 모두 끈다. */
+:root {
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);  /* 살짝 튀었다 자리 잡는 앱식 스프링 */
+  --app-bg: oklch(97% 0 0);
+}
+.phone { background: var(--app-bg); animation: phone-in 700ms var(--ease-out) both; }
+@keyframes phone-in { from { opacity: 0; transform: translateY(28px) scale(0.97); } }
+
+/* status bar */
+.phone__sys { display: flex; align-items: center; gap: 6px; }
+.phone__wifi { color: var(--color-ink); }
+.phone__battery { position: relative; display: block; width: 24px; height: 12px; padding: 1.5px; border: 1.5px solid var(--color-ink); border-radius: 4px; }
+.phone__battery::after { content: ""; position: absolute; right: -4px; top: 3px; width: 2px; height: 4px; border-radius: 0 1px 1px 0; background: var(--color-ink); }
+.phone__battery i { display: block; height: 100%; width: 78%; border-radius: 1.5px; background: var(--color-ink); animation: battery 2.4s var(--ease-out) both; }
+@keyframes battery { from { width: 0; } }
+
+/* nav bar: 반투명 흰 바 */
+.phone__head { position: relative; z-index: 2; background: color-mix(in oklab, var(--color-paper) 86%, transparent); backdrop-filter: saturate(1.4) blur(14px); border-bottom-color: transparent; box-shadow: 0 1px 0 var(--color-rule); }
+.phone__avatar { position: relative; transition: transform var(--dur-short) var(--ease-spring); }
+.phone__head:hover .phone__avatar { transform: rotate(-8deg) scale(1.06); }
+.phone__online { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--color-success); box-shadow: 0 0 0 2px var(--color-paper); }
+.phone__online::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--color-success); animation: ping 2s var(--ease-out) infinite; }
+@keyframes ping { 0% { transform: scale(1); opacity: 0.6; } 80%, 100% { transform: scale(2.6); opacity: 0; } }
+
+/* 가입 전 화면: 인사 + 세그먼트 컨트롤 + 카드형 입력 */
+.signup { gap: var(--space-md); padding: var(--space-lg) var(--space-md); background: var(--app-bg); }
+.signup__hero { display: grid; justify-items: start; gap: var(--space-xs); animation: rise 600ms var(--ease-out) both; }
+.signup__hero h2 { font-size: var(--text-2xl); line-height: 1.15; }
+.signup__logo, .empty__orb { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 18px; background: var(--color-ink); color: var(--color-paper); font: 700 var(--text-xl) var(--font-display); box-shadow: 0 10px 24px -10px oklch(0% 0 0 / 0.5); animation: float 4s var(--ease-in-out) infinite; }
+@keyframes float { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-6px) rotate(-3deg); } }
+.seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 12px; background: var(--color-paper-3); animation: rise 600ms 80ms var(--ease-out) both; }
+.seg::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 9px; background: var(--color-paper); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.08), 0 4px 10px -4px oklch(0% 0 0 / 0.2); transition: transform 420ms var(--ease-spring); }
+.seg[data-mode="signup"]::before { transform: translateX(100%); }
+.seg__btn { position: relative; z-index: 1; min-height: 40px; border: 0; background: none; font: 600 var(--text-sm) var(--font-body); color: var(--color-muted); cursor: pointer; transition: color var(--dur-short) var(--ease-out); }
+.seg__btn[aria-pressed="true"] { color: var(--color-ink); }
+.auth-pane { padding: var(--space-md); border-radius: 18px; background: var(--color-paper); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.05), 0 10px 30px -18px oklch(0% 0 0 / 0.25); animation: pane-in 460ms var(--ease-out) both; }
+#signup-form.auth-pane { animation-name: pane-in-right; }
+@keyframes pane-in { from { opacity: 0; transform: translateX(-18px); } }
+@keyframes pane-in-right { from { opacity: 0; transform: translateX(18px); } }
+.phone .profile input { border: 0; border-radius: 12px; background: var(--color-paper-2); box-shadow: inset 0 0 0 1px transparent; transition: box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out); }
+.phone .profile input:focus-visible { outline: 0; background: var(--color-paper); box-shadow: inset 0 0 0 1.5px var(--color-ink), 0 0 0 4px color-mix(in oklab, var(--color-ink) 10%, transparent); }
+.phone .profile input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--color-error); animation: shake 360ms var(--ease-out); }
+@keyframes shake { 20%, 60% { transform: translateX(-4px); } 40%, 80% { transform: translateX(4px); } }
+.phone .consents { border: 0; padding: var(--space-xs) var(--space-sm); background: var(--color-paper-2); border-radius: 14px; }
+.phone .consents input { transition: transform var(--dur-short) var(--ease-spring); }
+.phone .consents input:checked { transform: scale(1.12); }
+.phone .profile__msg:not(:empty) { animation: rise 300ms var(--ease-out) both; }
+.btn--block { width: 100%; min-height: 48px; border-radius: 14px; font-size: var(--text-md); }
+.phone .btn { transition: transform 260ms var(--ease-spring), background-color var(--dur-micro) var(--ease-out); }
+.phone .btn:active:not(:disabled) { transform: scale(0.95); }
+
+/* 대화 */
+.phone .stream { background: var(--app-bg); scroll-behavior: smooth; }
+.daypill { align-self: center; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--color-paper-3); font-size: var(--text-xs); color: var(--color-muted); animation: rise 500ms var(--ease-out) both; }
+.empty__orb { width: 64px; height: 64px; border-radius: 22px; margin-bottom: var(--space-xs); }
+.phone .empty { animation: rise 600ms 120ms var(--ease-out) both; }
+.phone .chip { background: var(--color-paper); border-color: transparent; box-shadow: 0 1px 2px oklch(0% 0 0 / 0.06), 0 0 0 1px var(--color-rule); border-radius: 18px 18px 18px 6px; animation: rise 500ms var(--ease-out) both; transition: transform 260ms var(--ease-spring), background-color var(--dur-micro) var(--ease-out); }
+.phone .chip:nth-child(1) { animation-delay: 300ms; } .phone .chip:nth-child(2) { animation-delay: 380ms; }
+.phone .chip:nth-child(3) { animation-delay: 460ms; } .phone .chip:nth-child(4) { animation-delay: 540ms; }
+.phone .chip:hover { transform: translateX(4px); }
+.phone .chip:active { transform: scale(0.96); }
+.phone .msg--user { background: var(--color-ink); transform-origin: 100% 100%; animation: bubble 460ms var(--ease-spring) both; }
+.phone .msg--agent { background: var(--color-paper); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.06); transform-origin: 0 100%; animation: bubble 520ms var(--ease-spring) both; }
+@keyframes bubble { from { opacity: 0; transform: translateY(12px) scale(0.85); } }
+.phone .think, .phone .note, .phone .fail, .phone .callref { animation: rise 380ms var(--ease-out) both; }
+.phone .callref { background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); transition: transform 260ms var(--ease-spring), background-color var(--dur-micro) var(--ease-out); }
+.phone .callref:hover { transform: translateY(-1px); }
+.phone .callref--error { animation: rise 380ms var(--ease-out) both, shake 360ms 380ms var(--ease-out); }
+.phone .note--push { border-radius: 16px; background: var(--color-paper); box-shadow: 0 6px 20px -12px oklch(0% 0 0 / 0.35), 0 0 0 1px var(--color-rule); animation: drop 620ms var(--ease-spring) both; }
+@keyframes drop { from { opacity: 0; transform: translateY(-16px) scale(0.96); } }
+.phone .mapcard { border-radius: 18px; animation: pop 520ms var(--ease-spring) both; }
+.phone .approve { border-radius: 22px; background: var(--color-paper); box-shadow: 0 -2px 0 var(--color-paper-3), 0 18px 40px -20px oklch(0% 0 0 / 0.45), 0 0 0 1px var(--color-rule); animation: sheet 620ms var(--ease-spring) both; }
+.phone .approve::before { content: ""; display: block; width: 36px; height: 4px; margin: -6px auto var(--space-sm); border-radius: var(--radius-pill); background: var(--color-rule); }
+.phone .approve__result { animation: pop 420ms var(--ease-spring) both; }
+@keyframes sheet { from { opacity: 0; transform: translateY(60px); } }
+@keyframes pop { from { opacity: 0; transform: scale(0.9); } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+
+/* 입력 중 표시: 말풍선 안에서 점이 통통 */
+.phone .typing { align-self: flex-start; padding: 12px 14px; border-radius: 20px 20px 20px 6px; background: var(--color-paper); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.06); transform-origin: 0 100%; animation: bubble 420ms var(--ease-spring) both; }
+.phone .typing span { background: var(--color-muted); animation: hop 1s var(--ease-in-out) infinite; }
+.phone .typing span:nth-child(2) { animation-delay: 0.12s; } .phone .typing span:nth-child(3) { animation-delay: 0.24s; }
+.phone .typing em { font-style: normal; font-size: var(--text-xs); margin-left: 2px; }
+@keyframes hop { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-5px); opacity: 1; } }
+
+/* 입력창: 둥근 필드 + 원형 보내기, 글자가 있을 때만 또렷하게 */
+.phone .composer { gap: var(--space-xs); padding: var(--space-xs) var(--space-sm) var(--space-2xs); background: color-mix(in oklab, var(--color-paper) 86%, transparent); backdrop-filter: blur(14px); box-shadow: 0 -1px 0 var(--color-rule); align-items: center; }
+.phone .composer textarea { border: 0; background: var(--color-paper-2); padding-block: 10px; transition: box-shadow var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out); }
+.phone .composer textarea:focus-visible { outline: 0; background: var(--color-paper); box-shadow: inset 0 0 0 1.5px var(--color-ink); }
+.composer__send { flex: none; width: 40px; min-height: 40px; padding: 0; border-radius: 50%; }
+.composer__send svg { transition: transform 320ms var(--ease-spring); }
+.composer:has(textarea:placeholder-shown) .composer__send { opacity: 0.35; transform: scale(0.85); }
+.composer__send:hover svg { transform: translateY(-2px); }
+.composer__send[aria-busy="true"] svg { animation: spin-up 900ms var(--ease-in-out) infinite; }
+@keyframes spin-up { 0% { transform: translateY(0); opacity: 1; } 50% { transform: translateY(-10px); opacity: 0; } 51% { transform: translateY(10px); opacity: 0; } 100% { transform: translateY(0); opacity: 1; } }
+.phone__home { transition: width var(--dur-long) var(--ease-spring); }
+.phone:hover .phone__home { width: 120px; }
+
 .noscript { padding: var(--space-lg); }
 
 @media (max-width: 60rem) {
