@@ -139,7 +139,7 @@ CREATE TABLE hospital_procedures (
   price_min     INT UNSIGNED NULL,                  -- 원
   price_max     INT UNSIGNED NULL,
   price_note    VARCHAR(200) NOT NULL DEFAULT '',
-  source        ENUM('partner','call','web') NOT NULL,
+  source        ENUM('partner','call','web','sample') NOT NULL,  -- sample: 화면·흐름 확인용 가정 값
   verified_at   DATETIME NULL,
   PRIMARY KEY (hospital_id, procedure_id),
   CHECK (price_max IS NULL OR price_min IS NULL OR price_max >= price_min),
@@ -153,6 +153,7 @@ CREATE TABLE doctors (
   display_name  VARCHAR(100) NOT NULL,
   specialty     VARCHAR(100) NOT NULL DEFAULT '',
   career        TEXT NULL,
+  procedures    JSON NULL,                          -- 담당 시술 이름 목록
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_doctor_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='의료진';

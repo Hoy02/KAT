@@ -1,8 +1,15 @@
-"""SQLite 저장소. 병원(수신거부 포함), 문의·예약 요청, 통화 기록."""
+"""저장소. 병원(수신거부 포함), 문의·예약 요청, 통화 기록.
+
+path 가 "mysql:<스키마>" 이면 MySQL(.env 의 MYSQL_*), 아니면 SQLite 파일.
+shortcut: MySQL 이관(feature/mysql-migration) 동안 두 저장소를 함께 둔다, 모든 모듈이 MySQL 스키마로 옮겨지면 SQLite 부분 삭제.
+"""
 
 import json
+import os
 import sqlite3
 from contextlib import closing
+
+import pymysql
 
 SCHEMA = """
 -- 대화 밖에서 생긴 일 (병원 응답, 통화 결과). 웹 콘솔이 읽어 에이전트를 깨운다
@@ -158,7 +165,35 @@ def connect(path: str) -> sqlite3.Connection:
     return c
 
 
+def is_mysql(path: str) -> bool:
+    return path.startswith("mysql:")
+
+
+def connect_mysql(path: str) -> pymysql.connections.Connection:
+    return pymysql.connect(host=os.getenv("MYSQL_HOST", "localhost"), port=int(os.getenv("MYSQL_PORT") or 3306),
+                           user=os.environ["MYSQL_USER"], password=os.environ["MYSQL_PASSWORD"],
+                           database=path.removeprefix("mysql:") or os.environ["MYSQL_DATABASE"], charset="utf8mb4",
+                           autocommit=True, cursorclass=pymysql.cursors.DictCursor,
+                           init_command="SET time_zone = '+00:00'")  # 시각은 모두 UTC 로 저장
+
+
+def _exec(path: str, sql: str, args: tuple):
+    """SQL 한 문장 실행. (커서, 결과 행) — 행은 연결을 닫기 전에 읽어 둔다. lastrowid·rowcount 는 닫아도 남는다."""
+    if not is_mysql(path):
+        with closing(connect(path)) as c:
+            cur = c.execute(sql, args)
+            return cur, cur.fetchall()
+    with closing(connect_mysql(path)) as c:
+        cur = c.cursor()
+        # SQLite 식 ? 자리를 PyMySQL 의 %s 로. 인자가 있을 때만 % 가 서식 문자라 LIKE 'P-%' 의 % 를 두 번 쓴다.
+        # shortcut: SQL 문자열 안의 ? 글자도 바꿔 버림, 그런 SQL 이 생기면 파서로 교체
+        cur.execute(sql.replace("%", "%%").replace("?", "%s") if args else sql, args or None)
+        return cur, cur.fetchall()
+
+
 def init(path: str) -> None:
+    if is_mysql(path):  # MySQL 스키마는 docs/schema_mysql.sql 로 만든다 (여기서 지우거나 바꾸지 않음)
+        return
     with closing(connect(path)) as c:
         c.executescript(SCHEMA)
         for table, col in [("requests", "outcome TEXT"), ("requests", "user_id INTEGER"),  # 이전 DB 이어 쓰기
@@ -169,8 +204,7 @@ def init(path: str) -> None:
 
 
 def rows(path: str, sql: str, *args) -> list[dict]:
-    with closing(connect(path)) as c:
-        return [dict(r) for r in c.execute(sql, args)]
+    return [dict(r) for r in _exec(path, sql, args)[1]]
 
 
 def one(path: str, sql: str, *args) -> dict | None:
@@ -178,9 +212,8 @@ def one(path: str, sql: str, *args) -> dict | None:
     return r[0] if r else None
 
 
-def run(path: str, sql: str, *args) -> sqlite3.Cursor:
-    with closing(connect(path)) as c:
-        return c.execute(sql, args)
+def run(path: str, sql: str, *args):
+    return _exec(path, sql, args)[0]
 
 
 def add_event(path: str, ref: str, summary: str, detail: dict) -> None:
