@@ -12,14 +12,14 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 | `mvp/web.py`, `mvp/web/` | 웹 테스트 콘솔 (환자 채팅 화면 `/`, 병원 관리자 대시보드 `/admin`) |
 | `mvp/agent.py` | 에이전트 대화 루프, 시스템 지시문, 터미널용 CLI |
 | `mvp/agent_tools.py` | 에이전트 툴 19개 (정의와 구현) |
-| `mvp/agent_data.py`, `data/hira_sample10.csv` | 샘플 병원·시술 데이터 |
+| `mvp/agent_data.py`, `data/hira_sample10.csv`, `mvp/seed_mysql.py` | 샘플 병원·시술 데이터와 MySQL 적재 |
 | `mvp/partner.py` | 파트너 병원 예약 시스템 (예약, 예약 가능 시간, 병원 정보, 예약 후 안내) |
 | `mvp/followup.py` | 방문 전 리마인더, 시술 후 경과 확인 |
 | `mvp/sms.py` | 비파트너 병원과 문자 주고받기 (KAT 채팅방 API, 웹훅 수신) |
 | `mvp/users.py` | 회원가입, 회원 정보 |
 | `mvp/server.py`, `mvp/worker.py` | AI 전화 발신 작업자, KAT 웹훅 수신 |
 | `mvp/prompt.py`, `mvp/speech.py`, `mvp/kat.py` | 통화 지시문 조립, 한국어 발음 변환, KAT 공용 함수 |
-| `mvp/db.py` | SQLite 저장소 (`mvp.db`) |
+| `mvp/db.py`, `mvp/hospitals.py`, `docs/schema_mysql.sql` | MySQL 저장소, 병원 조회, 스키마 |
 | `call.py` | 단독 AI 전화 PoC 스크립트 |
 
 ## 동작 흐름
@@ -78,7 +78,11 @@ Claude 에이전트 ── 툴 선택 ──┬─ 파트너 병원: 예약 요�
 ```bash
 pip install -r requirements.txt
 cp .env.example .env    # 값 채우기 (.env 는 커밋·공유하지 마세요)
+mysqlsh --sql -u <사용자> -D ai-call -f docs/schema_mysql.sql   # 테이블 생성 (있던 테이블은 지우고 새로 만듦)
+python -m mvp.seed_mysql                                        # 샘플 병원·시술·파트너 정보 적재
 ```
+
+저장소는 MySQL 8.0 입니다 (`.env` 의 `MYSQL_*`, `MVP_DB=mysql:ai-call`). 테스트(`python -m unittest discover -s tests -t .`)는 별도 스키마 `ai-call_test` 를 만들어 씁니다.
 
 Claude API 인증은 `ant auth login` 또는 `.env` 의 `ANTHROPIC_API_KEY` 로 합니다.
 
@@ -103,7 +107,7 @@ cloudflared tunnel --url http://localhost:8080        # 웹훅용 외부 주소 
 1. 터널이 출력한 `https://….trycloudflare.com/webhooks/kat` 를 KAT 그룹 웹훅으로 등록합니다 (`AI_OUTBOUND`, `MESSAGE_RECEIVED`).
 2. 웹훅 서명 비밀값을 `.env` 의 `KAT_WEBHOOK_SECRET` 에 넣고 서버를 다시 시작합니다.
 3. 문자를 실제로 보내려면 `SMS_MODE=kat`, `KAT_SMS_CHANNEL_ID` 를 설정합니다.
-4. 웹 콘솔과 MVP 서버는 같은 `mvp.db` 를 쓰므로 둘 다 켜 둡니다.
+4. 웹 콘솔과 MVP 서버는 같은 MySQL 스키마(`MVP_DB`)를 쓰므로 둘 다 켜 둡니다.
 
 Quick Tunnel 주소는 실행할 때마다 바뀌므로 다시 켜면 웹훅도 다시 등록해야 합니다.
 

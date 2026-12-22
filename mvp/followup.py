@@ -35,7 +35,7 @@ def appointments(path: str) -> list[dict]:
         v = partner.view(path, b["id"])
         out.append({**{k: v[k] for k in ("hospital_id", "hospital", "procedure", "date", "time")},
                     "ref": v["id"], "partner": True, "visited": v["status"] == "visited" or None})
-    for r in db.rows(path, "SELECT r.id, r.hospital_id, r.payload, r.outcome, h.name FROM requests r "
+    for r in db.rows(path, "SELECT r.id, r.hospital_id, r.payload, r.outcome, h.name FROM call_requests r "
                            "LEFT JOIN hospitals h ON h.id = r.hospital_id WHERE r.outcome IS NOT NULL"):
         o = json.loads(r["outcome"])
         if o.get("result") == "confirmed" and o.get("date") and o.get("time"):
@@ -53,7 +53,8 @@ def tick(path: str, now: datetime) -> int:
         for kind, label, due, until in RULES:
             if not due(when) <= now < until(when):
                 continue
-            cur = db.run(path, "INSERT OR IGNORE INTO followups (ref, kind, at) VALUES (?, ?, ?)", a["ref"], kind, when.isoformat())
+            cur = db.run(path, "INSERT IGNORE INTO followups (booking_id, call_request_id, kind, at) VALUES (?, ?, ?, ?)",
+                         *db.ref_ids(a["ref"]), kind, when.isoformat())
             if cur.rowcount:
                 db.add_event(path, a["ref"], f"{a['hospital']} {a['procedure']} {a['date']} {a['time']} ({label})",
                              {**a, "kind": kind, "kind_ko": label})

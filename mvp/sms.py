@@ -24,7 +24,7 @@ def _allowed(phone: str) -> bool:
     return digits(phone) in {digits(x) for x in os.getenv("ALLOWED_TEST_NUMBERS", "").split(",") if x.strip()}
 
 
-def send(path: str, ref: str, hospital: dict, content: str, user_id=None, client=None) -> dict:
+def send(path: str, ref: str, hospital: dict, content: str, client=None) -> dict:
     """병원에 문자를 보내고 기록한다. client 는 katcloud.Client (테스트에서 바꿔 끼움)."""
     content = content.strip()
     if not content or len(content) > LIMIT:
@@ -41,8 +41,8 @@ def send(path: str, ref: str, hospital: dict, content: str, user_id=None, client
             room = str(c.create_chat_room({"channelId": int(os.environ["KAT_SMS_CHANNEL_ID"]), "phoneNumber": digits(hospital["phone"])}))
             c.send_chat({"chatRoomId": room, "content": content})
             status = "sent"
-    cur = db.run(path, "INSERT INTO hospital_messages (ref, hospital_id, user_id, direction, phone, content, status, chat_room_id) "
-                       "VALUES (?, ?, ?, 'out', ?, ?, ?, ?)", ref, hospital["id"], user_id, digits(hospital["phone"]), content, status, room)
+    cur = db.run(path, "INSERT INTO hospital_messages (call_request_id, hospital_id, direction, phone, content, status, chat_room_id) "
+                       "VALUES (?, ?, 'out', ?, ?, ?, ?)", db.ref_ids(ref)[1], hospital["id"], digits(hospital["phone"]), content, status, room)
     return {"id": cur.lastrowid, "status": status}
 
 
@@ -52,13 +52,13 @@ def receive(path: str, phone: str, content: str, chat_room_id=None, kat_chat_id=
     if kat_chat_id and db.one(path, "SELECT 1 FROM hospital_messages WHERE kat_chat_id = ?", kat_chat_id):
         return None
     # shortcut: 한 병원에 여러 환자 건이 열려 있으면 가장 최근 건으로 붙는다. 병원에 환자 이름을 적어 달라고 요청하고, 늘면 내용으로 매칭
-    out = db.one(path, "SELECT ref, hospital_id, user_id, chat_room_id FROM hospital_messages WHERE direction = 'out' AND status != 'blocked' "
+    out = db.one(path, "SELECT ref, call_request_id, hospital_id, chat_room_id FROM hospital_messages WHERE direction = 'out' AND status != 'blocked' "
                        "AND (phone = ? OR (? IS NOT NULL AND chat_room_id = ?)) ORDER BY id DESC LIMIT 1",
                  digits(phone), chat_room_id, chat_room_id)
     if not out or not content.strip():
         return None
-    db.run(path, "INSERT INTO hospital_messages (ref, hospital_id, user_id, direction, phone, content, status, chat_room_id, kat_chat_id) "
-                 "VALUES (?, ?, ?, 'in', ?, ?, 'received', ?, ?)", out["ref"], out["hospital_id"], out["user_id"], digits(phone),
+    db.run(path, "INSERT INTO hospital_messages (call_request_id, hospital_id, direction, phone, content, status, chat_room_id, kat_chat_id) "
+                 "VALUES (?, ?, 'in', ?, ?, 'received', ?, ?)", out["call_request_id"], out["hospital_id"], digits(phone),
            content.strip()[:2000], out["chat_room_id"], kat_chat_id)
     h = db.one(path, "SELECT name FROM hospitals WHERE id = ?", out["hospital_id"])
     db.add_event(path, out["ref"], f"{h['name'] if h else '병원'}에서 {out['ref']} 건으로 문자가 왔습니다",
@@ -67,7 +67,7 @@ def receive(path: str, phone: str, content: str, chat_room_id=None, kat_chat_id=
 
 
 def thread(path: str, ref: str) -> list[dict]:
-    return db.rows(path, "SELECT direction, content, status, created_at FROM hospital_messages WHERE ref = ? ORDER BY id", ref)
+    return db.rows(path, "SELECT direction, content, status, created_at FROM hospital_messages WHERE call_request_id = ? ORDER BY id", db.ref_ids(ref)[1])
 
 
 def from_webhook(data: dict) -> tuple[str, str, str | None, str | None] | None:

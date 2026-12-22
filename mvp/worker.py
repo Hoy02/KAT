@@ -7,7 +7,7 @@
 import json
 from datetime import datetime, time, timedelta, timezone
 
-from . import db
+from . import db, hospitals
 from .kat import DONE, digits, fetch_transcript, mask
 from .prompt import build
 
@@ -44,7 +44,7 @@ class Worker:
     # ------------------------------------------------------------------ 발신
     def _set_req(self, rid: int, **kw) -> None:
         cols = ", ".join(f"{k} = ?" for k in kw)
-        db.run(self.cfg["db"], f"UPDATE requests SET {cols} WHERE id = ?", *kw.values(), rid)
+        db.run(self.cfg["db"], f"UPDATE call_requests SET {cols} WHERE id = ?", *kw.values(), rid)
         if kw.get("status") in ("done", "failed", "blocked"):  # 에이전트가 결과를 먼저 알리도록
             ko = {"done": "끝났습니다", "failed": "실패했습니다", "blocked": "차단됐습니다"}[kw["status"]]
             db.add_event(self.cfg["db"], f"C-{rid}", f"AI 전화 문의 C-{rid} 가 {ko}",
@@ -52,13 +52,13 @@ class Worker:
 
     def dial(self, req: dict, now: datetime) -> None:
         c = self.cfg
-        h = db.one(c["db"], "SELECT * FROM hospitals WHERE id = ?", req["hospital_id"])
+        h = hospitals.get(c["db"], req["hospital_id"])
         phone = digits(h["phone"])
         if h["opted_out"]:
             return self._set_req(req["id"], status="blocked", note="AI 전화 수신거부 병원")
         if c["allowed"] is not None and phone not in c["allowed"]:
             return self._set_req(req["id"], status="blocked", note=f"테스트 모드: 허용 번호가 아님 ({mask(phone)})")
-        when = next_open(h, now, c["time_limit"])
+        when = next_open(h["hours"], now, c["time_limit"])
         if when is None:
             return self._set_req(req["id"], status="blocked", note="발신 가능한 영업시간이 없음")
         if when > now:
@@ -73,7 +73,7 @@ class Worker:
              "inputs": {}, "timeLimit": c["time_limit"]},
             idempotency_key=f"mvp-req{req['id']}-try{attempt}",  # 재시작 후 같은 시도를 다시 보내도 중복 발신되지 않게 고정
         )
-        db.run(c["db"], "INSERT OR IGNORE INTO calls (request_id, kat_request_id, phone, prompt, started_at) VALUES (?, ?, ?, ?, ?)",
+        db.run(c["db"], "INSERT IGNORE INTO calls (call_request_id, kat_request_id, phone, prompt, started_at) VALUES (?, ?, ?, ?, ?)",
                req["id"], res["requestId"], phone, prompt, iso(now))
         self._set_req(req["id"], status="calling", attempts=attempt, note=None)
         print(f"[발신] 요청 {req['id']} → {mask(phone)} ({attempt}회차)")
@@ -92,7 +92,7 @@ class Worker:
         if cur.rowcount != 1:
             return False
         call = db.one(c["db"], "SELECT * FROM calls WHERE kat_request_id = ?", str(rid))
-        req = db.one(c["db"], "SELECT * FROM requests WHERE id = ?", call["request_id"])
+        req = db.one(c["db"], "SELECT * FROM call_requests WHERE id = ?", call["call_request_id"])
         if st == "COMPLETED":
             pass  # 요청은 calling 으로 두고 tick 에서 대화 기록을 가져온 뒤 done
         elif st in ("NO_ANSWER", "BUSY") and req["attempts"] < MAX_ATTEMPTS:
@@ -104,7 +104,7 @@ class Worker:
     # ------------------------------------------------------------------ 주기 작업
     def tick(self, now: datetime | None = None) -> None:
         c, now = self.cfg, now or datetime.now(timezone.utc)
-        for req in db.rows(c["db"], "SELECT * FROM requests WHERE status = 'queued' AND (next_at IS NULL OR next_at <= ?) ORDER BY id", iso(now)):
+        for req in db.rows(c["db"], "SELECT * FROM call_requests WHERE status = 'queued' AND (next_at IS NULL OR next_at <= ?) ORDER BY id", iso(now)):
             try:
                 self.dial(req, now)
             except Exception as e:  # KAT 오류 등: 자동 재시도하지 않고 운영자가 확인 후 다시 승인
@@ -128,7 +128,7 @@ class Worker:
             if lines:
                 db.run(c["db"], "UPDATE calls SET transcript = ?, found_by = ?, fetch_deadline = NULL WHERE id = ?",
                        json.dumps(lines, ensure_ascii=False), how, call["id"])
-                self._set_req(call["request_id"], status="done", note="대화 기록 확보")
+                self._set_req(call["call_request_id"], status="done", note="대화 기록 확보")
             elif iso(now) > call["fetch_deadline"]:
                 db.run(c["db"], "UPDATE calls SET fetch_deadline = NULL WHERE id = ?", call["id"])
-                self._set_req(call["request_id"], status="done", note="통화는 끝났지만 대화 기록을 아직 받지 못함")
+                self._set_req(call["call_request_id"], status="done", note="통화는 끝났지만 대화 기록을 아직 받지 못함")

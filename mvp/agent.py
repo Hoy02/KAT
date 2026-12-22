@@ -15,7 +15,6 @@ from pathlib import Path
 import anthropic
 from dotenv import load_dotenv
 
-from . import db
 from .agent_data import SAMPLE_PATIENT
 from .agent_tools import TOOLS, execute
 from .worker import KST
@@ -168,8 +167,7 @@ def approve(h: dict, req: dict) -> bool:
 def make_ctx(approve) -> tuple[dict, Path]:
     """CLI·웹 공용: MVP DB 준비, 툴 호출 로그 파일, 툴 실행 컨텍스트."""
     load_dotenv(Path.cwd() / ".env")
-    path = os.getenv("MVP_DB", "mvp.db")
-    db.init(path)
+    path = os.getenv("MVP_DB") or "mysql:"  # mysql:<스키마>, 비우면 MYSQL_DATABASE
     logs = Path("agent_logs")
     logs.mkdir(exist_ok=True)
     log_file = logs / f"{datetime.now():%Y%m%d_%H%M%S}.jsonl"

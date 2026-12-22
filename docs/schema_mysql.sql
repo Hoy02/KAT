@@ -14,12 +14,12 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- ───────── 회원·동의 ─────────
 CREATE TABLE users (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  email         VARCHAR(255) NULL,
+  email         VARCHAR(255) NOT NULL DEFAULT '',
   name          VARCHAR(100) NOT NULL,
   name_en       VARCHAR(100) NOT NULL DEFAULT '',
   nationality   VARCHAR(50)  NOT NULL DEFAULT '',
   preferred_lang VARCHAR(20) NOT NULL DEFAULT '',
-  korean_level  VARCHAR(30)  NOT NULL DEFAULT '',
+  korean        VARCHAR(30)  NOT NULL DEFAULT '',  -- 한국어 수준
   gender        VARCHAR(20)  NOT NULL DEFAULT '',
   age_group     VARCHAR(20)  NOT NULL DEFAULT '',
   phone         VARCHAR(40)  NOT NULL DEFAULT '',
@@ -29,7 +29,7 @@ CREATE TABLE users (
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   deleted_at    DATETIME NULL,                      -- 탈퇴 표시. 보관 기간이 지나면 행을 파기
-  UNIQUE KEY uq_users_email (email),
+  KEY ix_users_email (email),                       -- 로그인 식별은 user_logins.subject
   CHECK (stay_to IS NULL OR stay_from IS NULL OR stay_to >= stay_from)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='회원(환자)';
 
@@ -130,7 +130,8 @@ CREATE TABLE procedures (
   reviewed_by       VARCHAR(100) NULL,              -- 의료 자문 검수자
   reviewed_at       DATETIME NULL,
   created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_procedure_code (code)
+  UNIQUE KEY uq_procedure_code (code),
+  UNIQUE KEY uq_procedure_name (name_ko)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='시술 카드';
 
 CREATE TABLE hospital_procedures (
@@ -164,7 +165,8 @@ CREATE TABLE partner_settings (
   prepare           TEXT NULL,
   cancel_policy     TEXT NULL,
   required_fields   JSON NULL,                      -- 병원 사전 질문 [{key,label,sensitive,optional}]
-  notes             JSON NULL,
+  notes             JSON NULL,                      -- 시술 이름 → 유의사항
+  guides            JSON NULL,                      -- 예약 후 안내 [{when,procedure,topic,text}]
   updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_ps_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='파트너 병원 정책';
@@ -191,7 +193,8 @@ CREATE TABLE bookings (
   status           ENUM('requested','confirmed','alternative','visited','no_show','canceled') NOT NULL DEFAULT 'requested',
   offer            JSON NULL,                       -- 병원이 제안한 다른 시간 목록
   message          TEXT NULL,
-  patient_snapshot JSON NOT NULL,                   -- 요청 시점 최소 프로필 (이름·국적·언어). 건강 정보 제외
+  patient_snapshot JSON NOT NULL,                   -- 요청 시점 연락용 프로필 (이름·국적·연락처·체류일). 건강 정보 제외
+  sensitive_consent BOOLEAN NOT NULL DEFAULT FALSE,  -- 민감정보(건강) 별도 동의
   created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   -- 같은 시각에 진행 중인 예약은 하나만 (MySQL 에 부분 인덱스가 없어 생성 컬럼 + NULL 로 대신)
@@ -276,7 +279,7 @@ CREATE TABLE call_requests (
   hospital_id   BIGINT UNSIGNED NOT NULL,
   procedure_id  BIGINT UNSIGNED NULL,
   payload       JSON NOT NULL,                      -- 검증된 요청 (prompt.validate 결과)
-  status        ENUM('draft','queued','calling','done','failed','blocked') NOT NULL DEFAULT 'draft',
+  status        ENUM('draft','queued','calling','done','failed','blocked','sms','canceled') NOT NULL DEFAULT 'draft',  -- sms: 문자 문의(발신 안 함)
   attempts      SMALLINT NOT NULL DEFAULT 0,
   next_at       DATETIME NULL,
   approved_at   DATETIME NULL,                      -- 사용자가 통화(통화료·대리 문의)를 승인한 시각
@@ -320,6 +323,7 @@ CREATE TABLE hospital_messages (
   status          ENUM('mock','sent','blocked','received') NOT NULL,
   chat_room_id    VARCHAR(100) NULL,
   kat_chat_id     VARCHAR(100) NULL,                -- 웹훅 재전송 중복 방지
+  ref             VARCHAR(24) AS (CONCAT('C-', call_request_id)) VIRTUAL,
   created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_kat_chat (kat_chat_id),
   KEY ix_msg_request (call_request_id, direction),
@@ -338,6 +342,7 @@ CREATE TABLE agent_events (
   attempts        SMALLINT NOT NULL DEFAULT 0,
   handled_at      DATETIME NULL,
   created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ref             VARCHAR(24) AS (COALESCE(CONCAT('P-', booking_id), CONCAT('C-', call_request_id))) VIRTUAL,  -- 에이전트가 쓰는 P-n / C-n
   CHECK ((booking_id IS NULL) <> (call_request_id IS NULL)),
   KEY ix_ae_pending (handled_at, id),
   CONSTRAINT fk_ae_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
@@ -351,8 +356,9 @@ CREATE TABLE followups (
   kind            VARCHAR(30) NOT NULL,
   at              DATETIME NOT NULL,                -- 예약 일시 (바뀌면 새로 보냄)
   created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ref             VARCHAR(24) AS (COALESCE(CONCAT('P-', booking_id), CONCAT('C-', call_request_id))) STORED,
   CHECK ((booking_id IS NULL) <> (call_request_id IS NULL)),
-  UNIQUE KEY uq_followup (booking_id, call_request_id, kind, at),
+  UNIQUE KEY uq_followup (ref, kind, at),            -- 한쪽 id 가 늘 NULL 이라 ref 로 묶어야 중복이 막힌다
   CONSTRAINT fk_fu_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
   CONSTRAINT fk_fu_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='보낸 리마인더·경과 확인';

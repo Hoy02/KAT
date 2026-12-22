@@ -11,6 +11,7 @@ from unittest import mock
 
 from mvp import web
 from mvp.worker import KST
+from tests.mysqldb import fresh, member, needs_mysql
 
 
 def fake_turn(client, messages, ctx, show):
@@ -79,16 +80,13 @@ class WebFlow(unittest.TestCase):
         self.assertEqual(self.post("/api/patient", {"default": True})["patient"], web.SAMPLE_PATIENT)
 
 
+@needs_mysql
 class Proactive(unittest.TestCase):
     """병원이 예약을 확정하면 환자가 말하지 않아도 에이전트 턴이 돈다."""
 
     def setUp(self):
-        import os, tempfile
         from datetime import date
-        from mvp import db
-        fd, self.path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)
-        db.init(self.path)
+        self.path = fresh()
         self.ctx = {"model": "fake", "db": self.path, "log": lambda r: None, "today": date(2026, 12, 21), "clock": lambda: datetime(2026, 12, 21, 14, 0, tzinfo=KST),
                     "patient": web.SAMPLE_PATIENT, "escalations": [], "approve": lambda h, r: False}
         with mock.patch.object(web, "make_ctx", lambda approve: (self.ctx, "x.jsonl")), mock.patch.object(web.anthropic, "Anthropic"):
@@ -97,17 +95,13 @@ class Proactive(unittest.TestCase):
         consent = {"terms": True, "privacy": True, "health": True}
         self.me, self.other = (users.create(self.path, {**web.SAMPLE_PATIENT, "name": n}, consent)["id"] for n in ("가", "나"))
         self.s.user_id = self.ctx["user_id"] = self.me
-        db.run(self.path, "INSERT INTO hospitals (id, name, phone) VALUES (305, 'E피부과', '02-0000-0000')")
-
-    def tearDown(self):
-        import os
-        os.remove(self.path)
 
     def test_only_logged_in_members_events(self):
         from mvp import db
-        db.run(self.path, "INSERT INTO requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", self.other)
+        db.run(self.path, "INSERT INTO call_requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", self.other)
         db.add_event(self.path, "C-1", "AI 전화 문의 C-1 가 끝났습니다", {"status": "done"})
-        db.add_event(self.path, "P-99", "없는 예약", {})
+        with self.assertRaises(Exception, msg="없는 예약의 이벤트는 FK 로 막힘"):
+            db.add_event(self.path, "P-99", "없는 예약", {})
         with mock.patch.object(web, "run_turn", lambda c, m, ctx, show: show("text", "ok")):
             self.assertFalse(self.s.pump(), "다른 회원·주인 없는 이벤트는 띄우지 않음")
             self.s.user_id = None
@@ -135,7 +129,7 @@ class Proactive(unittest.TestCase):
 
     def test_failed_turn_retries_once(self):
         from mvp import db
-        db.run(self.path, "INSERT INTO requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", self.me)
+        db.run(self.path, "INSERT INTO call_requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", self.me)
         db.add_event(self.path, "C-1", "AI 전화 문의 C-1 가 끝났습니다", {"status": "done"})
         calls = []
         def boom(c, m, ctx, show):
@@ -153,15 +147,12 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@needs_mysql
 class Users(unittest.TestCase):
     """가입하면 회원이 DB 에 남고, 그 회원이 에이전트의 환자가 되며, 내 예약은 회원별로 나뉜다."""
 
     def setUp(self):
-        import os, tempfile
-        from mvp import db
-        fd, self.path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)
-        db.init(self.path)
+        self.path = fresh()
         ctx = {"model": "fake", "db": self.path, "log": lambda r: None, "patient": dict(web.SAMPLE_PATIENT), "escalations": [],
                "clock": lambda: datetime(2026, 12, 21, 14, 0, tzinfo=KST)}
         with mock.patch.object(web, "make_ctx", lambda approve: ({**ctx, "approve": approve}, "x.jsonl")), \
@@ -172,10 +163,8 @@ class Users(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
 
     def tearDown(self):
-        import os
         self.srv.shutdown()
         self.srv.server_close()
-        os.remove(self.path)
 
     def post(self, path, body):
         req = urllib.request.Request(self.url + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -197,13 +186,14 @@ class Users(unittest.TestCase):
         self.assertEqual(self.status("/api/signup", {"patient": rina, "consents": {**ok, "health": False}}), 400, "필수 동의 없으면 가입 불가")
         uid = self.post("/api/signup", {"patient": rina, "consents": ok})["user"]["id"]
         self.assertEqual(self.s.ctx["patient"]["name"], "리나")
-        self.assertEqual(users.get(self.path, uid)["consent_marketing"], 0)
+        self.assertFalse(users.consents(self.path, uid)["marketing"])
+        self.assertTrue(users.consents(self.path, uid)["health"])
         self.post("/api/patient", {"patient": {**rina, "stay_area": "명동"}})
         self.assertEqual(users.get(self.path, uid)["stay_area"], "명동", "프로필 수정이 회원 정보에 저장됨")
         h = {"id": 302, "name": "B피부과"}
         with mock.patch.object(partner, "available", lambda *a: ["15:00"]):
             partner.create_booking(self.path, h, "리쥬란", "2026-12-23", "15:00", {}, False, rina, uid)
-            partner.create_booking(self.path, h, "보톡스", "2026-12-24", "15:00", {}, False, web.SAMPLE_PATIENT, None)
+            partner.create_booking(self.path, h, "보톡스", "2026-12-24", "15:00", {}, False, web.SAMPLE_PATIENT, member(self.path, "남"))
         mine = json.loads(urllib.request.urlopen(self.url + "/api/bookings").read())
         self.assertEqual([b["procedure"] for b in mine["bookings"]], ["리쥬란"], "다른 회원의 예약은 안 보임")
         other = self.post("/api/signup", {"patient": web.SAMPLE_PATIENT, "consents": ok})["user"]["id"]
@@ -218,10 +208,9 @@ class Users(unittest.TestCase):
         from mvp import db, sms
         ok = {"terms": True, "privacy": True, "health": True}
         uid = self.post("/api/signup", {"patient": web.SAMPLE_PATIENT, "consents": ok})["user"]["id"]
-        db.run(self.path, "INSERT INTO hospitals (id, name, phone) VALUES (305, 'E피부과', '02-0000-0000')")
-        db.run(self.path, "INSERT INTO requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", uid)
+        db.run(self.path, "INSERT INTO call_requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", uid)
         sim = {"ref": "C-1", "content": "예약금 안내드립니다"}
         self.assertEqual(self.status("/api/sim/hospital-sms", sim), 400, "병원에 보낸 문자가 없으면 흉내 불가")
-        sms.send(self.path, "C-1", {"id": 305, "phone": "02-0000-0000"}, "안내 부탁드립니다", uid)
+        sms.send(self.path, "C-1", {"id": 305, "phone": "02-0000-0000"}, "안내 부탁드립니다")
         self.assertEqual(self.post("/api/sim/hospital-sms", sim)["ref"], "C-1")
         self.assertEqual(db.next_event(self.path, uid, 2)["ref"], "C-1", "로그인한 회원의 알림으로 뜸")

@@ -66,11 +66,11 @@ def make_handler(worker: Worker, token: str, secret: str):
             m = re.fullmatch(r"/requests/(\d+)", self.path)
             if not m:
                 return self._send(404, {"error": "없는 경로"})
-            req = db.one(path_db, "SELECT * FROM requests WHERE id = ?", int(m[1]))
+            req = db.one(path_db, "SELECT * FROM call_requests WHERE id = ?", int(m[1]))
             if not req:
                 return self._send(404, {"error": "없는 요청"})
             calls = db.rows(path_db, "SELECT id, kat_request_id, status, analysis_status, transcript, found_by, started_at, ended_at "
-                                     "FROM calls WHERE request_id = ? ORDER BY id", req["id"])
+                                     "FROM calls WHERE call_request_id = ? ORDER BY id", req["id"])
             for c in calls:
                 c["transcript"] = json.loads(c["transcript"]) if c["transcript"] else None
             self._send(200, {**req, "payload": db.payload(req), "calls": calls})
@@ -112,27 +112,33 @@ def make_handler(worker: Worker, token: str, secret: str):
                             raise ValueError(f"{k} 는 HH:MM 형식이어야 합니다")
                     if "closed_days" in data and not re.fullmatch(r"[0-6](,[0-6])*|", str(data["closed_days"])):
                         raise ValueError("closed_days 는 0~6 을 쉼표로 구분합니다 (월=0)")
-                    cur = db.run(path_db, "INSERT INTO hospitals (name, phone, open_time, close_time, closed_days, source) VALUES (?, ?, ?, ?, ?, ?)",
-                                 name, phone, data.get("open_time", "09:00"), data.get("close_time", "18:00"),
-                                 str(data.get("closed_days", "6")), data.get("source"))
-                    return self._send(201, {"id": cur.lastrowid})
+                    closed = {int(x) for x in str(data.get("closed_days", "6")).split(",") if x}
+                    rows = db.batch(path_db, [("INSERT INTO hospitals (name, phone, source) VALUES (?, ?, ?)", name, phone, str(data.get("source") or "API")),
+                                              ("SET @h = LAST_INSERT_ID()",)]
+                                    + [("INSERT INTO hospital_hours (hospital_id, weekday, open_time, close_time) VALUES (@h, ?, ?, ?)",
+                                        wd, data.get("open_time", "09:00"), data.get("close_time", "18:00")) for wd in range(7) if wd not in closed]
+                                    + [("SELECT @h AS id",)])
+                    return self._send(201, {"id": rows[0]["id"]})
 
                 if m := re.fullmatch(r"/hospitals/(\d+)/opt-out", self.path):
-                    cur = db.run(path_db, "UPDATE hospitals SET opted_out = 1 WHERE id = ?", int(m[1]))
-                    db.run(path_db, "UPDATE requests SET status = 'blocked', note = 'AI 전화 수신거부 병원' "
-                                    "WHERE hospital_id = ? AND status IN ('draft', 'queued')", int(m[1]))
-                    return self._send(200 if cur.rowcount else 404, {"ok": bool(cur.rowcount)})
+                    if not db.one(path_db, "SELECT id FROM hospitals WHERE id = ?", int(m[1])):
+                        return self._send(404, {"ok": False})
+                    db.batch(path_db, [("INSERT INTO contact_optouts (hospital_id, channel, opted_out_at, recorded_by) "
+                                        "VALUES (?, 'call', UTC_TIMESTAMP(), 'api')", int(m[1])),
+                                       ("UPDATE call_requests SET status = 'blocked', note = 'AI 전화 수신거부 병원' "
+                                        "WHERE hospital_id = ? AND status IN ('draft', 'queued')", int(m[1]))])
+                    return self._send(200, {"ok": True})
 
                 if self.path == "/requests":
                     req = validate(data, datetime.now(KST).date())
                     if not db.one(path_db, "SELECT id FROM hospitals WHERE id = ?", req["hospital_id"]):
                         raise ValueError("등록되지 않은 병원입니다")
-                    cur = db.run(path_db, "INSERT INTO requests (hospital_id, payload) VALUES (?, ?)",
+                    cur = db.run(path_db, "INSERT INTO call_requests (hospital_id, payload) VALUES (?, ?)",
                                  req["hospital_id"], json.dumps(req, ensure_ascii=False))
                     return self._send(201, {"id": cur.lastrowid, "status": "draft"})
 
                 if m := re.fullmatch(r"/requests/(\d+)/approve", self.path):
-                    cur = db.run(path_db, "UPDATE requests SET status = 'queued', approved_at = ?, next_at = NULL, note = NULL "
+                    cur = db.run(path_db, "UPDATE call_requests SET status = 'queued', approved_at = ?, next_at = NULL, note = NULL "
                                           "WHERE id = ? AND status IN ('draft', 'failed')", iso(datetime.now(timezone.utc)), int(m[1]))
                     if not cur.rowcount:
                         return self._send(409, {"error": "승인할 수 없는 상태입니다 (draft 또는 failed 만 가능)"})
@@ -152,7 +158,7 @@ def main() -> None:
         raise SystemExit(f".env 설정이 필요합니다: {', '.join(missing)}")
     live = os.getenv("LIVE_CALLS") == "1"
     cfg = {
-        "db": os.getenv("MVP_DB", "mvp.db"),
+        "db": os.getenv("MVP_DB") or "mysql:",  # mysql:<스키마>, 비우면 MYSQL_DATABASE
         "gid": int(os.environ["KAT_GROUP_ID"]),
         "agent_id": int(os.environ["KAT_AGENT_ID"]),
         "channel_id": int(os.environ["KAT_CALLER_CHANNEL_ID"]),
@@ -161,7 +167,6 @@ def main() -> None:
         # 실발신(LIVE_CALLS=1)이 아니면 ALLOWED_TEST_NUMBERS 로만 발신
         "allowed": None if live else {digits(x) for x in os.getenv("ALLOWED_TEST_NUMBERS", "").split(",") if x.strip()},
     }
-    db.init(cfg["db"])
     worker = Worker(Client(), cfg)
     stop = threading.Event()
 

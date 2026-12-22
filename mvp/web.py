@@ -103,7 +103,7 @@ class Session:
         db.run(path, "UPDATE agent_events SET attempts = attempts + 1 WHERE id = ?", ev["id"])
         self.emit("event", ev["summary"])
         if self.turn(f"[시스템 이벤트] {ev['summary']}\n{ev['detail']}", kind="event"):
-            db.run(path, "UPDATE agent_events SET handled_at = CURRENT_TIMESTAMP WHERE id = ?", ev["id"])
+            db.run(path, "UPDATE agent_events SET handled_at = UTC_TIMESTAMP() WHERE id = ?", ev["id"])
         return True
 
     def watch(self) -> None:
@@ -249,8 +249,8 @@ def make_handler(s: Session):
                 return self.send(400, {"error": err}) if err else self.send(200, {"user": {"id": s.user_id, "name": s.ctx["patient"]["name"]}})
             if self.path == "/api/sim/hospital-sms":  # 테스트 콘솔 전용: 병원 답장이 온 것처럼
                 ref, content = str(d.get("ref") or "").strip(), str(d.get("content") or "")
-                last = db.one(s.ctx["db"], "SELECT m.phone FROM hospital_messages m JOIN requests r ON 'C-' || r.id = m.ref "
-                                           "WHERE m.ref = ? AND m.direction = 'out' AND r.user_id IS ? ORDER BY m.id DESC LIMIT 1", ref, s.user_id)
+                last = db.one(s.ctx["db"], "SELECT m.phone FROM hospital_messages m JOIN call_requests r ON r.id = m.call_request_id "
+                                           "WHERE m.ref = ? AND m.direction = 'out' AND r.user_id = ? ORDER BY m.id DESC LIMIT 1", ref, s.user_id)
                 if s.user_id is None or not last:
                     return self.send(400, {"error": "이 회원이 병원에 문자를 보낸 C- 요청이 아닙니다"})
                 if not content.strip():

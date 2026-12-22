@@ -1,34 +1,14 @@
-"""MySQL 접속 계층과 기초 데이터 적재. 테스트 전용 스키마 ai-call_test 를 매번 새로 만든다 (.env 의 MYSQL_* 필요, 없으면 건너뜀)."""
-import os
+"""MySQL 접속 계층과 기초 데이터 적재 (tests.mysqldb 의 테스트 전용 스키마)."""
 import unittest
-from pathlib import Path
-
-from dotenv import dotenv_values
 
 from mvp import db
-
-ROOT = Path(__file__).resolve().parent.parent
-# MYSQL_* 만 넣는다: .env 전체를 넣으면 다른 테스트의 설정(SMS_MODE·ALLOWED_TEST_NUMBERS)이 바뀜
-os.environ.update({k: v for k, v in dotenv_values(ROOT / ".env").items() if k.startswith("MYSQL_") and v and k not in os.environ})
-TEST_SCHEMA = "ai-call_test"
-PATH = "mysql:" + TEST_SCHEMA
+from tests.mysqldb import PATH, fresh, needs_mysql
 
 
-@unittest.skipUnless(os.getenv("MYSQL_USER"), ".env 에 MYSQL_* 없음")
+@needs_mysql
 class MySQLTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        c = db.connect_mysql("mysql:" + os.environ["MYSQL_DATABASE"])
-        try:
-            cur = c.cursor()
-            cur.execute(f"CREATE DATABASE IF NOT EXISTS `{TEST_SCHEMA}` CHARACTER SET utf8mb4")
-            cur.execute(f"USE `{TEST_SCHEMA}`")
-            sql = (ROOT / "docs" / "schema_mysql.sql").read_text(encoding="utf-8")
-            for stmt in sql.split(";\n"):  # 스키마 파일은 문장이 ; + 줄바꿈으로 끝난다
-                if stmt.strip() and not all(l.strip().startswith("--") or not l.strip() for l in stmt.splitlines()):
-                    cur.execute(stmt)
-        finally:
-            c.close()
+    def setUp(self):
+        fresh()
 
     def test_seed_loads_sample_data_and_is_repeatable(self):
         from mvp.seed_mysql import seed
@@ -54,7 +34,7 @@ class MySQLTest(unittest.TestCase):
         self.assertIsNotNone(db.one(PATH, "SELECT 1 AS x FROM DUAL WHERE '50%' LIKE '%\\%'"))  # 인자 없는 SQL 의 % 는 그대로
 
     def test_won(self):
-        from mvp.seed_mysql import won
+        from mvp.partner import won
         self.assertEqual(won("샘플 가격 150만 원 (300샷)"), 1500000)
         self.assertEqual(won("샘플 가격 8만 원 (1회)"), 80000)
         self.assertIsNone(won("상담 후 결정"))

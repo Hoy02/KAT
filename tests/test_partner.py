@@ -1,30 +1,25 @@
 """2단계 파트너 예약 시스템: 에이전트 툴 ↔ 병원 관리자 API 가 같은 DB 로 이어지는지."""
 
 import json
-import tempfile
 import unittest
 from datetime import date, datetime
-from pathlib import Path
 
 from mvp import db, partner, users
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.worker import KST
+from tests.mysqldb import fresh, member, needs_mysql
 
 B = 302  # 파트너 B피부과: 사전 질문 1개(피부 고민, 민감정보 아님)
 D = "2026-12-23"
 
 
+@needs_mysql
 class Partner(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.db = str(Path(self.dir.name) / "t.db")
-        db.init(self.db)
+        self.db = fresh()
         self.ctx = {"db": self.db, "today": date(2026, 12, 21), "patient": SAMPLE_PATIENT, "clock": lambda: datetime(2026, 12, 21, 14, 0, tzinfo=KST), "approve": lambda h, r: False,
-                    "log": lambda r: None, "escalations": []}
-
-    def tearDown(self):
-        self.dir.cleanup()
+                    "log": lambda r: None, "escalations": [], "user_id": member(self.db)}
 
     def tool(self, name, inp):
         out, err = execute(name, inp, self.ctx)

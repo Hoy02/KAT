@@ -1,8 +1,6 @@
 """2단계: 예약 일정에 맞춰 리마인더·경과 확인 이벤트가 한 번씩, 유효 기간 안에서만 생긴다."""
 
 import json
-import os
-import tempfile
 import unittest
 from datetime import date, datetime
 
@@ -10,22 +8,19 @@ from mvp import db, followup, partner
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.worker import KST
+from tests.mysqldb import fresh, member, needs_mysql
 
 
 def at(day, hhmm):
     return datetime.fromisoformat(f"2026-12-{day:02d} {hhmm}").replace(tzinfo=KST)
 
 
+@needs_mysql
 class Followups(unittest.TestCase):
     def setUp(self):
-        fd, self.path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)
-        db.init(self.path)
+        self.path = fresh()
         self.ctx = {"db": self.path, "today": date(2026, 12, 21), "patient": SAMPLE_PATIENT, "log": lambda r: None,
-                    "approve": lambda h, r: True, "escalations": [], "clock": lambda: at(21, "14:00")}
-
-    def tearDown(self):
-        os.remove(self.path)
+                    "approve": lambda h, r: True, "escalations": [], "clock": lambda: at(21, "14:00"), "user_id": member(self.path)}
 
     def kinds(self):
         details = [json.loads(e["detail"]) for e in db.rows(self.path, "SELECT detail FROM agent_events ORDER BY id")]
@@ -60,7 +55,7 @@ class Followups(unittest.TestCase):
     def test_call_confirmed_booking(self):
         execute("place_inquiry_call", {"hospital_id": 305, "procedure": "리쥬란",
                                        "slots": [{"date": "2026-12-29", "from": "14:00", "to": "17:00"}]}, self.ctx)
-        db.run(self.path, "UPDATE requests SET status = 'done'")
+        db.run(self.path, "UPDATE call_requests SET status = 'done'")
         execute("record_call_outcome", {"request_id": "C-1", "result": "confirmed", "date": "2026-12-29", "time": "15:00"}, self.ctx)
         self.assertEqual(followup.tick(self.path, at(28, "19:00")), 1)
         d = json.loads(db.one(self.path, "SELECT detail FROM agent_events")["detail"])

@@ -8,6 +8,7 @@ from .agent_data import SAMPLE_PATIENT
 FIELDS = list(SAMPLE_PATIENT)
 # 가입 동의. True 면 필수 (shortcut: 샘플 문구, 실제 서비스 전 법무 검토로 항목·문구 확정)
 CONSENTS = {"terms": True, "privacy": True, "health": True, "marketing": False}
+CONSENT_VERSION = "sample-v1"  # 동의한 약관 버전. 문구가 바뀌면 올린다
 
 
 def clean(d) -> dict:
@@ -37,10 +38,18 @@ def create(path: str, profile, consents) -> dict:
     missing = [k for k, required in CONSENTS.items() if required and c.get(k) is not True]
     if missing:
         raise ValueError("필수 동의 항목에 동의해야 가입할 수 있습니다")
-    cols = FIELDS + [f"consent_{k}" for k in CONSENTS]
-    cur = db.run(path, f"INSERT INTO users ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                 *[p[k] for k in FIELDS], *[int(c.get(k) is True) for k in CONSENTS])
-    return get(path, cur.lastrowid)
+    rows = db.batch(path, [(f"INSERT INTO users ({', '.join(FIELDS)}) VALUES ({', '.join('?' * len(FIELDS))})", *[p[k] for k in FIELDS]),
+                           ("SET @u = LAST_INSERT_ID()",)]
+                    + [("INSERT INTO consents (user_id, kind, version, agreed_at, channel) VALUES (@u, ?, ?, UTC_TIMESTAMP(), 'web')", k, CONSENT_VERSION)
+                       for k in CONSENTS if c.get(k) is True]  # 동의한 항목만 행으로 남긴다
+                    + [("SELECT @u AS id",)])
+    return get(path, rows[0]["id"])
+
+
+def consents(path: str, uid: int) -> dict[str, bool]:
+    """종류별 현재 동의 여부 (철회하지 않은 동의 행이 있으면 True)."""
+    have = {r["kind"] for r in db.rows(path, "SELECT kind FROM consents WHERE user_id = ? AND withdrawn_at IS NULL", uid)}
+    return {k: k in have for k in CONSENTS}
 
 
 def get(path: str, uid) -> dict | None:
@@ -52,7 +61,7 @@ def profile(user: dict) -> dict:
 
 
 def update(path: str, uid: int, p: dict) -> None:
-    db.run(path, f"UPDATE users SET {', '.join(f'{k} = ?' for k in FIELDS)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    db.run(path, f"UPDATE users SET {', '.join(f'{k} = ?' for k in FIELDS)} WHERE id = ?",
            *[p[k] for k in FIELDS], uid)
 
 

@@ -1,7 +1,7 @@
 """AI 에이전트 툴: 정의(TOOLS)와 실행(execute).
 
-병원 기본 정보는 agent_data 샘플, 파트너 병원의 등록 정보·예약·대기·병원 알림은 partner(2단계 예약 시스템, MVP DB),
-비파트너 AI 전화 요청은 MVP DB 의 requests 테이블을 쓴다.
+병원 기본 정보·시술 카드는 MySQL 의 hospitals·procedures, 파트너 병원의 등록 정보·예약·대기·병원 알림은 partner(2단계 예약 시스템),
+비파트너 AI 전화 요청은 call_requests 테이블을 쓴다.
 """
 
 import json
@@ -9,8 +9,8 @@ import re
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, partner, sms
-from .agent_data import AREA_ALIASES, HOSPITALS, PROCEDURE_CARDS
+from . import db, hospitals, partner, sms
+from .agent_data import AREA_ALIASES
 from .prompt import validate
 from .worker import KST, iso, next_open
 
@@ -57,7 +57,7 @@ def _hospital(inp: dict, ctx: dict) -> dict:
         hid = int(inp.get("hospital_id"))
     except (TypeError, ValueError):
         raise ToolError("hospital_id 가 필요합니다")
-    h = next((h for h in HOSPITALS if h["id"] == hid), None)
+    h = hospitals.get(ctx["db"], hid)
     if not h:
         raise ToolError(f"없는 병원입니다: {hid}")
     return _merged(h, ctx)
@@ -111,9 +111,9 @@ def _booking(ctx: dict, bid: str) -> dict:
 
 def _call_request(ctx: dict, rid: str) -> dict:
     """본인의 AI 전화 요청(C-)과 그 병원."""
-    r = db.one(ctx["db"], "SELECT r.id, r.hospital_id, h.name, h.phone FROM requests r JOIN hospitals h ON h.id = r.hospital_id WHERE r.id = ?",
+    r = db.one(ctx["db"], "SELECT r.id, r.hospital_id, h.name, h.phone FROM call_requests r JOIN hospitals h ON h.id = r.hospital_id WHERE r.id = ?",
                int(rid[2:]) if rid.startswith("C-") and rid[2:].isdigit() else -1)
-    if not r or not _mine(ctx, "requests", r["id"]):
+    if not r or not _mine(ctx, "call_requests", r["id"]):
         raise ToolError(f"없는 AI 전화 요청입니다: {rid} (병원 문자는 AI 전화로 예약한 비파트너 병원 건만 보낼 수 있습니다)")
     return r
 
@@ -125,7 +125,7 @@ def send_hospital_message(inp, ctx):
     if not ctx["approve"]({"name": r["name"], "phone": r["phone"]}, {"sms": content, "ref": rid}):
         return {"sent": False, "message": "사용자가 문자 발송을 확인하지 않았습니다. 보내지 않았습니다."}
     try:
-        out = sms.send(ctx["db"], rid, {"id": r["hospital_id"], "phone": r["phone"]}, content, ctx.get("user_id"))
+        out = sms.send(ctx["db"], rid, {"id": r["hospital_id"], "phone": r["phone"]}, content)
     except ValueError as e:
         raise ToolError(str(e))
     return {"request_id": rid, "hospital": r["name"], "status": out["status"], "message": SMS_STATUS[out["status"]]}
@@ -151,7 +151,7 @@ def list_my_bookings(inp, ctx):
 def search_hospitals(inp, ctx):
     area, proc, lang = _str(inp, "area", False), _str(inp, "procedure", False), _str(inp, "language", False)
     name = (_str(inp, "name", False) or "").replace(" ", "")
-    found = [h for h in (_merged(h, ctx) for h in HOSPITALS)
+    found = [h for h in (_merged(h, ctx) for h in hospitals.load(ctx["db"]))
              if (not name or name in h["name"].replace(" ", "")) and (not area or area in h["area"] or AREA_ALIASES.get(area, "\0") in h["area"]) and (not proc or proc in h["procedures"])
              and (not lang or lang in h["interpreter"])]
     # 파트너 우선 노출은 법무 검토 전이라 이름순으로만 정렬
@@ -176,11 +176,18 @@ def show_hospital_map(inp, ctx):
             "message": "사용자 화면에 지도 카드를 띄웠습니다. 주소와 함께 짧게 안내하세요."}
 
 
+def _card(ctx: dict, name: str) -> dict | None:
+    """시술 카드 (procedures). 병원이 등록만 한 시술은 설명이 없어 카드가 없다."""
+    return db.one(ctx["db"], "SELECT summary, downtime_days, min_interval_days, caution, source, reviewed_at FROM procedures "
+                             "WHERE name_ko = ? AND summary IS NOT NULL", name)
+
+
 def get_procedure_card(inp, ctx):
     name = _str(inp, "procedure")
-    card = PROCEDURE_CARDS.get(name)
+    card = _card(ctx, name)
     if not card:
-        raise ToolError(f"시술 카드가 없습니다: {name}. 있는 카드: {', '.join(PROCEDURE_CARDS)}")
+        have = [r["name_ko"] for r in db.rows(ctx["db"], "SELECT name_ko FROM procedures WHERE summary IS NOT NULL ORDER BY id")]
+        raise ToolError(f"시술 카드가 없습니다: {name}. 있는 카드: {', '.join(have)}")
     return {"procedure": name, **card, "label": "샘플 일반 정보 (의료 자문 검수 전)"}
 
 
@@ -196,7 +203,7 @@ def plan_itinerary(inp, ctx):
     first = max(start, today)
     plan = []
     for p in procs:
-        card = PROCEDURE_CARDS.get(p)
+        card = _card(ctx, p)
         if not card:
             plan.append({"procedure": p, "error": "시술 카드 없음"})
             continue
@@ -242,14 +249,6 @@ def request_booking(inp, ctx):
     return {**b, "message": "예약 요청이 병원 관리자 페이지의 외국인 예약 목록으로 들어갔습니다. 확정은 병원이 하며, 결과는 get_request_status 로 확인합니다."}
 
 
-def _save_hospital(path: str, h: dict) -> None:
-    hr = h["hours"]
-    db.run(path, "INSERT INTO hospitals (id, name, phone, open_time, close_time, closed_days, source) VALUES (?, ?, ?, ?, ?, ?, '에이전트 샘플') "
-                 "ON CONFLICT(id) DO UPDATE SET name = excluded.name, phone = excluded.phone, open_time = excluded.open_time, "
-                 "close_time = excluded.close_time, closed_days = excluded.closed_days",  # 수신거부(opted_out)는 그대로 둔다
-           h["id"], h["name"], h["phone"], hr["open_time"], hr["close_time"], hr["closed_days"])
-
-
 def send_inquiry_sms(inp, ctx):
     h = _hospital(inp, ctx)
     if h["partner"]:
@@ -258,17 +257,16 @@ def send_inquiry_sms(inp, ctx):
     if not ctx["approve"]({"name": h["name"], "phone": h["phone"]}, {"sms": content, "ref": "새 문자 문의"}):
         return {"sent": False, "message": "사용자가 문자 발송을 확인하지 않았습니다. 보내지 않았습니다."}
     path = ctx["db"]
-    _save_hospital(path, h)
     # status 'sms': 발신 워커는 queued 만 집으므로 전화가 걸리지 않는다
-    rid = db.run(path, "INSERT INTO requests (hospital_id, payload, status, user_id) VALUES (?, ?, 'sms', ?)", h["id"],
+    rid = db.run(path, "INSERT INTO call_requests (hospital_id, payload, status, user_id) VALUES (?, ?, 'sms', ?)", h["id"],
                  json.dumps({"procedure": proc, "purpose": "문자 문의", "slots": []}, ensure_ascii=False), ctx.get("user_id")).lastrowid
     try:
-        out = sms.send(path, f"C-{rid}", h, content, ctx.get("user_id"))
+        out = sms.send(path, f"C-{rid}", h, content)
     except ValueError as e:
-        db.run(path, "DELETE FROM requests WHERE id = ?", rid)
+        db.run(path, "DELETE FROM call_requests WHERE id = ?", rid)
         raise ToolError(str(e))
     if out["status"] == "blocked":
-        db.run(path, "UPDATE requests SET status = 'blocked', note = 'ALLOWED_TEST_NUMBERS 에 없는 번호' WHERE id = ?", rid)
+        db.run(path, "UPDATE call_requests SET status = 'blocked', note = 'ALLOWED_TEST_NUMBERS 에 없는 번호' WHERE id = ?", rid)
     return {"request_id": f"C-{rid}", "hospital": h["name"], "status": out["status"], "message": SMS_STATUS[out["status"]]}
 
 
@@ -295,8 +293,7 @@ def place_inquiry_call(inp, ctx):
     if not ctx["approve"](h, {**req, "dial_at": _kst(dial)}):
         return {"approved": False, "message": "사용자가 AI 전화 발신을 승인하지 않았습니다. 전화를 걸지 않았습니다."}
     path = ctx["db"]
-    _save_hospital(path, h)
-    cur = db.run(path, "INSERT INTO requests (hospital_id, payload, status, approved_at, next_at, user_id) VALUES (?, ?, 'queued', datetime('now'), ?, ?)",
+    cur = db.run(path, "INSERT INTO call_requests (hospital_id, payload, status, approved_at, next_at, user_id) VALUES (?, ?, 'queued', UTC_TIMESTAMP(), ?, ?)",
                  h["id"], json.dumps(req, ensure_ascii=False), iso(dial), ctx.get("user_id"))
     return {"request_id": f"C-{cur.lastrowid}", "status": "queued", "dial_at": _kst(dial),
             "message": f"AI 전화 요청이 발신 대기열에 들어갔습니다. {_kst(dial)}에 발신합니다. 결과는 get_request_status 로 확인합니다."}
@@ -332,10 +329,10 @@ def get_request_status(inp, ctx):
         return _booking(ctx, rid)
     if not rid.startswith("C-") or not rid[2:].isdigit():
         raise ToolError("request_id 는 P-숫자(파트너 예약) 또는 C-숫자(AI 전화 요청)입니다")
-    r = db.one(ctx["db"], "SELECT id, status, note, attempts, outcome, next_at FROM requests WHERE id = ?", int(rid[2:]))
-    if not r or not _mine(ctx, "requests", r["id"]):
+    r = db.one(ctx["db"], "SELECT id, status, note, attempts, outcome, next_at FROM call_requests WHERE id = ?", int(rid[2:]))
+    if not r or not _mine(ctx, "call_requests", r["id"]):
         raise ToolError(f"없는 요청입니다: {rid}")
-    call = db.one(ctx["db"], "SELECT status, transcript FROM calls WHERE request_id = ? ORDER BY id DESC LIMIT 1", r["id"])
+    call = db.one(ctx["db"], "SELECT status, transcript FROM calls WHERE call_request_id = ? ORDER BY id DESC LIMIT 1", r["id"])
     lines = json.loads(call["transcript"]) if call and call["transcript"] else []
     return {"request_id": rid, "status": r["status"], "note": r["note"], "attempts": r["attempts"],
             "dial_at": _kst(datetime.fromisoformat(r["next_at"])) if r["status"] == "queued" and r["next_at"] else None,
@@ -349,8 +346,8 @@ OUTCOMES = {"confirmed": "병원이 날짜·시각을 분명히 확정함", "not
 
 def record_call_outcome(inp, ctx):
     rid = _str(inp, "request_id")
-    r = db.one(ctx["db"], "SELECT id, status FROM requests WHERE id = ?", int(rid[2:]) if rid.startswith("C-") and rid[2:].isdigit() else -1)
-    if not r or not _mine(ctx, "requests", r["id"]):
+    r = db.one(ctx["db"], "SELECT id, status FROM call_requests WHERE id = ?", int(rid[2:]) if rid.startswith("C-") and rid[2:].isdigit() else -1)
+    if not r or not _mine(ctx, "call_requests", r["id"]):
         raise ToolError(f"없는 AI 전화 요청입니다: {rid}")
     if r["status"] not in ("done", "sms"):
         raise ToolError(f"통화가 끝났거나 문자로 문의한 요청만 기록할 수 있습니다 (상태: {r['status']})")
@@ -363,7 +360,7 @@ def record_call_outcome(inp, ctx):
         raise ToolError("time 은 HH:MM 형식의 정확한 시각이어야 합니다 (범위가 아니라). 통화에서 시각이 정해지지 않았으면 result=unclear 로 기록하세요.")
     out = {"result": result, "date": d.isoformat() if d else None, "time": t,
            **{k: (_str(inp, k, False) or "")[:200] or None for k in ("price", "interpreter", "notes")}}
-    db.run(ctx["db"], "UPDATE requests SET outcome = ? WHERE id = ?", json.dumps(out, ensure_ascii=False), r["id"])
+    db.run(ctx["db"], "UPDATE call_requests SET outcome = ? WHERE id = ?", json.dumps(out, ensure_ascii=False), r["id"])
     return {"request_id": rid, "outcome": out, "message": "통화 결과를 기록했습니다. '내 예약'에 반영됩니다."}
 
 
@@ -372,12 +369,12 @@ def change_or_cancel(inp, ctx):
     if action not in ("change", "cancel"):
         raise ToolError("action 은 change 또는 cancel 입니다")
     if bid.startswith("C-"):
-        r = db.one(ctx["db"], "SELECT id, status FROM requests WHERE id = ?", int(bid[2:]) if bid[2:].isdigit() else -1)
-        if not r:
+        r = db.one(ctx["db"], "SELECT id, status FROM call_requests WHERE id = ?", int(bid[2:]) if bid[2:].isdigit() else -1)
+        if not r or not _mine(ctx, "call_requests", r["id"]):
             raise ToolError(f"없는 요청입니다: {bid}")
         if action == "change":
             raise ToolError("비파트너 병원 예약 변경은 새 AI 전화가 필요합니다. 사용자에게 새 희망 시간을 받아 place_inquiry_call 을 다시 요청하세요.")
-        cur = db.run(ctx["db"], "UPDATE requests SET status = 'canceled', note = '사용자 취소' WHERE id = ? AND status IN ('draft', 'queued')", r["id"])
+        cur = db.run(ctx["db"], "UPDATE call_requests SET status = 'canceled', note = '사용자 취소' WHERE id = ? AND status IN ('draft', 'queued')", r["id"])
         if not cur.rowcount:
             raise ToolError(f"이미 통화가 진행됐거나 끝난 요청입니다 (상태: {r['status']}). 병원에 잡힌 예약 취소는 새 AI 전화가 필요합니다.")
         return {"request_id": bid, "status": "canceled", "message": "발신 전이라 전화 없이 취소했습니다."}
@@ -400,7 +397,10 @@ def join_waitlist(inp, ctx):
     d, proc = _date(inp, "date", ctx["today"]), _str(inp, "procedure")
     if proc not in h["procedures"]:
         raise ToolError(f"{h['name']} 에서 하지 않는 시술입니다: {proc}")
-    w = partner.add_waitlist(ctx["db"], h, d.isoformat(), proc, ctx["patient"], ctx.get("user_id"))
+    try:
+        w = partner.add_waitlist(ctx["db"], h, d.isoformat(), proc, ctx.get("user_id"))
+    except ValueError as e:
+        raise ToolError(str(e))
     return {**w, "message": "대기 등록했습니다. 그날 자리가 나면 알림이 갑니다."}
 
 
@@ -421,7 +421,7 @@ def get_visit_guide(inp, ctx):
     when = _str(inp, "when", False) or None
     if when and when not in partner.GUIDE_WHEN:
         raise ToolError(f"when 은 {', '.join(partner.GUIDE_WHEN)} 중 하나입니다")
-    p = partner.profile(ctx["db"], partner._partner(b["hospital_id"]))
+    p = partner.profile(ctx["db"], partner._partner(ctx["db"], b["hospital_id"]))
     items = partner.guides_for(p, b["procedure"], when)
     return {"booking_id": b["id"], "hospital": b["hospital"], "procedure": b["procedure"], "date": b["date"], "time": b["time"],
             "when": when, "guides": items,
@@ -433,7 +433,7 @@ def escalate_red_flag(inp, ctx):
     symptom = _str(inp, "symptom")
     bid = str(inp.get("booking_id") or "")
     b = partner.view(ctx["db"], int(bid[2:])) if bid.startswith("P-") and bid[2:].isdigit() and _mine(ctx, "bookings", int(bid[2:])) else None
-    h = next((h for h in HOSPITALS if b and h["id"] == b["hospital_id"]), None)
+    h = hospitals.get(ctx["db"], b["hospital_id"]) if b else None
     ctx["escalations"].append(symptom)
     return {"emergency_number": "119 (한국 응급 전화)",
             "hospital_contact": {"name": h["name"], "phone": h["phone"]} if h else None,

@@ -4,8 +4,6 @@
 """
 
 import json
-import os
-import tempfile
 import threading
 import time
 import unittest
@@ -20,6 +18,7 @@ from mvp.prompt import build, validate
 from mvp.server import make_handler
 from mvp.speech import date_words, email_words, phone_words, slot_words, time_words
 from mvp.worker import Worker, next_open
+from tests.mysqldb import fresh, needs_mysql
 
 TOKEN, SECRET = "test-token", "test-secret"
 REQ = {
@@ -114,11 +113,10 @@ class Hours(unittest.TestCase):
         self.assertIsNone(next_open({**self.H, "closed_days": "0,1,2,3,4,5,6"}, TUE_10, 180))
 
 
+@needs_mysql
 class Flow(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.db = os.path.join(self.dir.name, "t.db")
-        db.init(self.db)
+        self.db = fresh()
         self.kat = FakeKat()
         self.worker = Worker(self.kat, {"db": self.db, "gid": 1, "agent_id": 2, "channel_id": 3,
                                         "time_limit": 180, "wait_sec": 300, "allowed": {"0212345678"}})
@@ -129,7 +127,6 @@ class Flow(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown()
         self.srv.server_close()
-        self.dir.cleanup()
 
     def http(self, method, path, body=None, headers=None, token=TOKEN):
         raw = body if isinstance(body, bytes) else json.dumps(body or {}).encode()

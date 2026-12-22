@@ -2,40 +2,36 @@
 
 import json
 import os
-import tempfile
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace as NS
 
-from mvp import db
+from mvp import db, hospitals
 from mvp.agent import run_turn
-from mvp.agent_data import HOSPITALS, SAMPLE_PATIENT
+from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.worker import KST
+from tests.mysqldb import fresh, member, needs_mysql
 
 TODAY = date(2026, 12, 21)
 
 
+@needs_mysql
 class Tools(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.db = os.path.join(self.dir.name, "t.db")
-        db.init(self.db)
+        self.db = fresh()
         self.approved = True
         self.ctx = {"db": self.db, "today": TODAY, "patient": SAMPLE_PATIENT, "approve": lambda h, r: self.approved,
                     "log": lambda r: None, "bookings": [], "waitlist": [], "escalations": [],
-                    "clock": lambda: self.now}
+                    "clock": lambda: self.now, "user_id": member(self.db)}
         self.now = datetime(2026, 12, 21, 14, 0, tzinfo=KST)  # 월요일 오후: 대부분 영업 중
-
-    def tearDown(self):
-        self.dir.cleanup()
 
     def run_tool(self, name, inp):
         out, err = execute(name, inp, self.ctx)
         return json.loads(out), err
 
     def test_search_and_profile(self):
-        self.assertEqual(len(HOSPITALS), 10)
+        self.assertEqual(len(hospitals.load(self.db)), 10)
         r, _ = self.run_tool("search_hospitals", {"area": "강남", "procedure": "리쥬란"})
         self.assertEqual([h["id"] for h in r["hospitals"]][:2], [302, 305])  # 파트너 B, 비파트너 E (이름순)
         self.assertTrue(all("강남" in h["area"] and "리쥬란" in h["procedures"] for h in r["hospitals"]))
@@ -45,7 +41,7 @@ class Tools(unittest.TestCase):
         self.assertTrue(r["hospitals"] and all(h["area"].startswith("중구") for h in r["hospitals"]))
         r, _ = self.run_tool("get_hospital_profile", {"hospital_id": 303})
         self.assertIn("place_inquiry_call", r["message"])
-        self.assertEqual(r["phone"], HOSPITALS[2]["phone"], "병원 전화번호를 물으면 답할 수 있어야 함")
+        self.assertEqual(r["phone"], hospitals.get(self.db, 303)["phone"], "병원 전화번호를 물으면 답할 수 있어야 함")
 
     def test_partner_booking_rules(self):
         base = {"hospital_id": 301, "procedure": "리쥬란", "date": "2026-12-22", "time": "14:00"}
@@ -68,7 +64,7 @@ class Tools(unittest.TestCase):
         self.approved = False
         r, err = self.run_tool("place_inquiry_call", call)
         self.assertEqual((r["approved"], err), (False, False))
-        self.assertEqual(db.rows(self.db, "SELECT * FROM requests"), [])
+        self.assertEqual(db.rows(self.db, "SELECT * FROM call_requests"), [])
         self.approved = True
         r, _ = self.run_tool("place_inquiry_call", call)
         self.assertEqual(r["request_id"], "C-1")
@@ -123,12 +119,12 @@ class Tools(unittest.TestCase):
         ask = {"hospital_id": 305, "procedure": "리쥬란", "content": "외국인 환자 대신 문의드립니다. 리쥬란 12/29 오후 가능할까요?"}
         self.approved = False
         self.assertFalse(self.run_tool("send_inquiry_sms", ask)[0]["sent"])
-        self.assertIsNone(db.one(self.db, "SELECT id FROM requests"), "확인하지 않으면 요청도 만들지 않음")
+        self.assertIsNone(db.one(self.db, "SELECT id FROM call_requests"), "확인하지 않으면 요청도 만들지 않음")
         self.approved = True
         self.assertTrue(self.run_tool("send_inquiry_sms", {**ask, "hospital_id": 302})[1], "파트너 병원은 문자 문의 불가")
         r, err = self.run_tool("send_inquiry_sms", ask)
         self.assertEqual((err, r["request_id"], r["status"]), (False, "C-1", "mock"), r)
-        self.assertEqual(db.one(self.db, "SELECT status FROM requests WHERE id = 1")["status"], "sms", "발신 대기열(queued)에 들어가지 않음")
+        self.assertEqual(db.one(self.db, "SELECT status FROM call_requests WHERE id = 1")["status"], "sms", "발신 대기열(queued)에 들어가지 않음")
         phone = db.one(self.db, "SELECT phone FROM hospital_messages")["phone"]
         self.assertEqual(sms.receive(self.db, phone, "네 12/29 15시 가능합니다. 예약해 드릴게요."), "C-1")
         ok = {"request_id": "C-1", "result": "confirmed", "date": "2026-12-29", "time": "15:00"}
@@ -141,7 +137,7 @@ class Tools(unittest.TestCase):
         ok = {"request_id": "C-1", "result": "confirmed", "date": "2026-12-29", "time": "15:00", "price": "25만 원"}
         r, err = self.run_tool("record_call_outcome", ok)
         self.assertTrue(err, "통화가 끝나기 전에는 기록 불가")
-        db.run(self.db, "UPDATE requests SET status = 'done' WHERE id = 1")
+        db.run(self.db, "UPDATE call_requests SET status = 'done' WHERE id = 1")
         for bad in ({**ok, "time": None}, {**ok, "time": "15~16시"}, {**ok, "result": "maybe"}):
             self.assertTrue(self.run_tool("record_call_outcome", bad)[1], bad)
         self.assertFalse(self.run_tool("record_call_outcome", {"request_id": "C-1", "result": "unclear"})[1], "unclear 는 시각 없이 기록")
@@ -166,8 +162,9 @@ class Tools(unittest.TestCase):
         r, err = self.run_tool("place_inquiry_call", {**call, "call_at": "2026-12-22 10:30"})
         self.assertFalse(err, r)
         self.assertEqual(r["dial_at"], "2026-12-22 10:30 (화)")
-        self.assertEqual(db.one(self.db, "SELECT next_at FROM requests")["next_at"], "2026-12-22T01:30:00+00:00")
-        self.assertEqual(db.one(self.db, "SELECT open_time, close_time FROM hospitals WHERE id = 305"), {"open_time": "10:00", "close_time": "18:00"})
+        self.assertEqual(db.one(self.db, "SELECT next_at FROM call_requests")["next_at"], "2026-12-22T01:30:00+00:00")
+        self.assertEqual(db.one(self.db, "SELECT open_time, close_time FROM hospital_hours WHERE hospital_id = 305 AND weekday = 0"),
+                         {"open_time": "10:00", "close_time": "18:00"})
         self.now = datetime(2026, 12, 22, 11, 0, tzinfo=KST)
         r, err = self.run_tool("place_inquiry_call", call)
         self.assertFalse(err, "영업 중이면 call_at 없이 바로")
@@ -208,12 +205,13 @@ class FakeClient:
 
 
 class Loop(unittest.TestCase):
+    @needs_mysql  # 시술 카드는 DB(procedures)에 있다
     def test_tool_loop(self):
         tool = NS(type="tool_use", id="t1", name="get_procedure_card", input={"procedure": "리쥬란"})
         client = FakeClient([NS(content=[tool], stop_reason="tool_use"),
                              NS(content=[NS(type="text", text="리쥬란은 …")], stop_reason="end_turn")])
         seen, logged = [], []
-        ctx = {"today": TODAY, "patient": SAMPLE_PATIENT, "log": logged.append, "bookings": []}
+        ctx = {"db": fresh(), "today": TODAY, "patient": SAMPLE_PATIENT, "log": logged.append, "bookings": []}
         messages = [{"role": "user", "content": "리쥬란이 뭐야?"}]
         run_turn(client, messages, ctx, lambda k, s: seen.append(k))
         self.assertEqual(seen, ["call", "result", "text"])
