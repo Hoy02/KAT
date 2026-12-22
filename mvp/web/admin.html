@@ -18,7 +18,18 @@
     <select id="hospital"></select>
   </label>
   <a class="bar__link" href="/">환자 테스트 콘솔</a>
+  <button type="button" class="btn btn--quiet" id="admin-logout" hidden>로그아웃</button>
 </header>
+
+<section class="admin-login" id="admin-login" aria-labelledby="admin-login-title" hidden>
+  <h1 id="admin-login-title">병원 관리자 로그인</h1>
+  <form class="admin-login__form" id="admin-login-form" novalidate>
+    <label>이메일<input class="field" name="email" type="email" inputmode="email" autocomplete="username" required></label>
+    <label>비밀번호<input class="field" name="password" type="password" autocomplete="current-password" required></label>
+    <p id="admin-login-msg" role="status"></p>
+    <button type="submit" class="btn btn--primary">로그인</button>
+  </form>
+</section>
 
 <nav class="tabs tabs--page" role="tablist" aria-label="관리 메뉴">
   <button type="button" role="tab" class="tabs__tab" id="tab-bookings" aria-controls="dash" data-tab="bookings">대시보드</button>

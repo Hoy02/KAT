@@ -4,14 +4,31 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const api = async (path, body) => {
   const r = await fetch(`/api/admin/${path}`, body ? { method: "POST", body: JSON.stringify(body) } : undefined);
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && d.login) showLogin();
   if (!r.ok) throw new Error(d.error || `요청 실패 (${r.status})`);
   return d;
 };
 const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);  // 한국 날짜
 const addDays = (d, n) => new Date(Date.parse(d) + n * 86400e3).toISOString().slice(0, 10);
 const KIND = { late: "지각", arrived: "도착", other: "기타" };
-// DB 시각(CURRENT_TIMESTAMP)은 UTC: 한국 시간으로 바꿔 보여 준다
-const kst = (s) => new Date(Date.parse(String(s).replace(" ", "T") + "Z") + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+// DB 시각은 UTC ISO('…+00:00'): 한국 시간으로 바꿔 보여 준다
+const kst = (s) => new Date(Date.parse(s) + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+
+// ---------------------------------------------------------------- 로그인
+function showLogin() {
+  $("#admin-login").hidden = false;
+  for (const el of document.querySelectorAll(".tabs, .admin-main, .hospital-pick, #admin-logout")) el.hidden = true;
+  $("#admin-login-form").elements.email.focus();
+}
+$("#admin-login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("#admin-login-msg");
+  try {
+    await api("login", Object.fromEntries(new FormData(e.target)));
+    location.reload();
+  } catch (err) { msg.textContent = err.message; }
+});
+$("#admin-logout").addEventListener("click", async () => { await api("logout", {}).catch(() => {}); location.reload(); });
 
 const st = { hid: null, tab: "bookings", filter: "requested", day: today(), inbox: null, openRow: null };
 
@@ -347,17 +364,19 @@ $("#hospital").addEventListener("change", (e) => {
   readHash();
   try {
     const { hospitals } = await api("hospitals");
+    $("#admin-logout").hidden = false;
     $("#hospital").innerHTML = hospitals.map((h) => `<option value="${h.id}">${esc(h.name)} (${esc(h.area)})</option>`).join("");
     if (!hospitals.some((h) => h.id === st.hid)) st.hid = hospitals[0].id;
     $("#hospital").value = st.hid;
     document.querySelectorAll(".segmented__btn").forEach((x) => x.setAttribute("aria-pressed", x.dataset.filter === st.filter));
     setTab(st.tab);
   } catch (e) {
+    if (!$("#admin-login").hidden) return;  // 로그인 화면을 띄웠으면 끝
     $("#bookings").innerHTML = `<p class="state state--error">서버에 연결할 수 없습니다: ${esc(e.message)}</p>`;
   }
   // 새 예약 요청·알림을 받으려고 5초마다 확인 (입력 중인 제안 폼은 다시 그려도 유지)
   setInterval(() => {
-    if (document.hidden || st.tab === "profile") return;
+    if (document.hidden || st.tab === "profile" || !$("#admin-login").hidden) return;
     if (document.activeElement?.closest("tr.answer")) return;
     loadInbox();
   }, 5000);

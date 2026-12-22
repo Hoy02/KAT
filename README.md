@@ -80,6 +80,8 @@ pip install -r requirements.txt
 cp .env.example .env    # 값 채우기 (.env 는 커밋·공유하지 마세요)
 mysqlsh --sql -u <사용자> -D ai-call -f docs/schema_mysql.sql   # 테이블 생성 (있던 테이블은 지우고 새로 만듦)
 python -m mvp.seed_mysql                                        # 샘플 병원·시술·파트너 정보 적재
+python -m mvp.crypto newkey                                     # 나온 값을 .env 의 MVP_DATA_KEY 에
+python -m mvp.auth add-staff 302 staff@example.com              # 병원 관리자 계정 (비밀번호는 입력 받음)
 ```
 
 저장소는 MySQL 8.0 입니다 (`.env` 의 `MYSQL_*`, `MVP_DB=mysql:ai-call`). 테스트(`python -m unittest discover -s tests -t .`)는 별도 스키마 `ai-call_test` 를 만들어 씁니다.
@@ -93,7 +95,7 @@ python -m mvp.web
 ```
 
 - http://localhost:5173 : 환자 화면. 가입(샘플 채우기 가능) 후 채팅합니다. 오른쪽에 툴 호출 기록, 내 예약, 환자 프로필이 있습니다.
-- http://localhost:5173/admin : 파트너 병원 관리자 대시보드 (예약 요청 처리, 예약 가능 시간, 병원 정보·예약 후 안내 등록)
+- http://localhost:5173/admin : 파트너 병원 관리자 대시보드 (예약 요청 처리, 예약 가능 시간, 병원 정보·예약 후 안내 등록). `add-staff` 로 만든 계정으로 로그인하며, 자기 병원만 보입니다.
 - "내 예약" 탭의 **테스트 시계**(+3시간, +1일)로 리마인더와 경과 확인을 바로 볼 수 있고, **병원 문자 도착 흉내**로 병원 답장을 시험할 수 있습니다.
 - 내 PC(127.0.0.1)에서만 열립니다. 이 단계에서는 실제 전화·문자가 나가지 않습니다(전화는 대기열에만, 문자는 모의 발송).
 
@@ -130,10 +132,12 @@ python call.py           # 단독 AI 전화 PoC
 | `ANTHROPIC_API_KEY`, `AGENT_MODEL`, `AGENT_EFFORT` | Claude 인증, 모델(`claude-haiku-5-5` 권장: 반복 테스트), 추론 깊이 |
 | `KAKAO_JS_KEY` | 지도 카드용 카카오 JavaScript 키 (`http://localhost:5173` 도메인 등록) |
 | `KAT_MAX_CALL_SEC`, `TRANSCRIPT_WAIT_SEC`, `MVP_DB`, `MVP_PORT`, `WEB_PORT` | 통화 시간, 받아쓰기 대기, DB 경로, 포트 |
+| `MVP_DATA_KEY` | 사전 질문 답변 암호화 키 (`python -m mvp.crypto newkey`). 잃어버리면 복구 불가, 따로 백업 |
+| `TRANSCRIPT_RETAIN_DAYS`, `ANSWER_RETAIN_DAYS` | 보관 기간(일, 기본 90). `python -m mvp.retention` 을 하루 한 번 실행해 파기 |
 
 ## 알아 둘 점
 
-- **테스트 전용입니다.** 웹 콘솔에는 비밀번호·본인 인증이 없고, 대화 세션이 하나입니다. 외부에 공개하기 전에 인증과 회원별 세션이 필요합니다.
+- **테스트 전용입니다.** 회원은 이메일·비밀번호로 로그인하지만 웹 콘솔의 대화 세션은 하나라서 여러 사람이 동시에 쓸 수 없습니다. 관리자 세션은 메모리에 있어 서버를 다시 켜면 다시 로그인해야 합니다. 외부에 공개하기 전에 회원별 세션과 HTTPS 가 필요합니다.
 - 전화·문자는 비용이 듭니다. `LIVE_CALLS` 를 비워 두면 허용 번호로만 나갑니다.
 - 회원가입 동의 문구, 건강 정보 처리, 병원 문자 보관 기간, 리마인더·경과 확인 문항은 샘플이며 법무·의료 검토가 필요합니다.
 - 같은 병원에 여러 환자의 문자 문의가 동시에 열려 있으면 병원 답장은 가장 최근 건에 붙습니다.

@@ -328,14 +328,6 @@ function showAccount(user) {
   signup.hidden = !!user;
   $("#logout").hidden = !user;
   if (!user) $("#patient").textContent = "가입 전";
-  if (!user) loadUsers();
-}
-
-async function loadUsers() {
-  const list = (await (await fetch("/api/users")).json()).users;
-  $("#signup-users").hidden = !list.length;
-  $("#user-list").innerHTML = list.map((u) =>
-    `<li><button type="button" class="btn" data-user="${u.id}">${esc(u.name)}${u.nationality ? ` (${esc(u.nationality)})` : ""}</button></li>`).join("");
 }
 
 async function account(path, body) {
@@ -345,27 +337,33 @@ async function account(path, body) {
   location.reload();  // 회원이 바뀌면 대화·내 예약을 새로 불러온다
 }
 
-$("#user-list").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-user]");
-  if (b) account("/api/login", { user_id: Number(b.dataset.user) }).catch((err) => { signupMsg.textContent = err.message; signupMsg.classList.add("is-error"); });
+$("#login-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target)), msg = $("#login-msg");
+  if (!data.email || !data.password) { msg.textContent = "이메일과 비밀번호를 입력해 주세요."; return msg.classList.add("is-error"); }
+  account("/api/login", data).catch((err) => { msg.textContent = err.message; msg.classList.add("is-error"); });
 });
 $("#signup-sample").addEventListener("click", async () => {
   const s = await (await fetch("/api/state")).json();
   for (const [k, v] of Object.entries(s.patient)) if (signupForm.elements[k]) signupForm.elements[k].value = v;
+  // 샘플 이메일은 한 번만 가입할 수 있어 매번 다른 주소로
+  signupForm.elements.email.value = `emily.${Date.now().toString(36)}@example.com`;
 });
 signupForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = signupForm.elements, data = Object.fromEntries(new FormData(signupForm));
   const consents = { terms: f.terms.checked, privacy: f.privacy.checked, health: f.health.checked, marketing: f.marketing.checked };
-  for (const k of ["terms", "privacy", "health", "marketing"]) delete data[k];
-  const bad = ["name", "stay_from", "stay_to"].filter((k) => !String(data[k] || "").trim());
-  ["name", "stay_from", "stay_to"].forEach((k) => f[k].setAttribute("aria-invalid", bad.includes(k)));
+  const password = data.password;
+  for (const k of ["terms", "privacy", "health", "marketing", "password"]) delete data[k];
+  const need = ["name", "email", "stay_from", "stay_to"], bad = need.filter((k) => !String(data[k] || "").trim());
+  need.forEach((k) => f[k].setAttribute("aria-invalid", bad.includes(k)));
   const note = (t) => { signupMsg.textContent = t; signupMsg.classList.add("is-error"); };
-  if (bad.length) { note("이름, 입국일, 출국일을 입력해 주세요."); return f[bad[0]].focus(); }
+  if (bad.length) { note("이름, 이메일, 입국일, 출국일을 입력해 주세요."); return f[bad[0]].focus(); }
+  if (password.length < 8) { note("비밀번호는 8자 이상이어야 합니다."); return f.password.focus(); }
   if (!consents.terms || !consents.privacy || !consents.health) return note("필수 동의 항목에 동의해 주세요.");
   const btn = signupForm.querySelector("[type=submit]");
   btn.disabled = true;
-  try { await account("/api/signup", { patient: data, consents }); }
+  try { await account("/api/signup", { patient: data, consents, password }); }
   catch (err) { note(err.message === "Failed to fetch" ? "콘솔 서버에 연결할 수 없습니다." : err.message); }
   finally { btn.disabled = false; }
 });

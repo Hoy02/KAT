@@ -8,7 +8,7 @@ from mvp import db, partner, users
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.worker import KST
-from tests.mysqldb import fresh, member, needs_mysql
+from tests.mysqldb import fresh, member, needs_mysql, staff
 
 B = 302  # 파트너 B피부과: 사전 질문 1개(피부 고민, 민감정보 아님)
 D = "2026-12-23"
@@ -20,13 +20,15 @@ class Partner(unittest.TestCase):
         self.db = fresh()
         self.ctx = {"db": self.db, "today": date(2026, 12, 21), "patient": SAMPLE_PATIENT, "clock": lambda: datetime(2026, 12, 21, 14, 0, tzinfo=KST), "approve": lambda h, r: False,
                     "log": lambda r: None, "escalations": [], "user_id": member(self.db)}
+        self.staff = {B: staff(self.db, B)}
 
     def tool(self, name, inp):
         out, err = execute(name, inp, self.ctx)
         return json.loads(out), err
 
     def admin(self, method, path, body=None, query=None):
-        return partner.handle_admin(method, f"/api/admin/{path}", query or {}, body or {}, self.db)
+        hid = int(path.split("/")[0]) if path.split("/")[0].isdigit() else B
+        return partner.handle_admin(method, f"/api/admin/{path}", query or {}, body or {}, self.db, self.staff.get(hid) or staff(self.db, hid))
 
     def book(self, time="14:00"):
         r, err = self.tool("request_booking", {"hospital_id": B, "procedure": "리쥬란", "date": D, "time": time,
@@ -54,6 +56,7 @@ class Partner(unittest.TestCase):
         code, err = self.admin("POST", f"{B}/bookings/{bid}", {"action": "confirm"})
         self.assertEqual(code, 400, "확정된 예약은 다시 확정 불가")
         self.assertEqual(self.admin("POST", f"301/bookings/{bid}", {"action": "visited"})[0], 400, "다른 병원 예약은 처리 불가")
+        self.assertEqual(partner.handle_admin("GET", "/api/admin/301/inbox", {}, {}, self.db, self.staff[B])[0], 403, "다른 병원 관리자 화면은 못 봄")
         r, err = self.tool("notify_hospital", {"booking_id": f"P-{bid}", "kind": "late", "minutes": 10})
         self.assertFalse(err)
         self.assertEqual(self.admin("GET", f"{B}/inbox")[1]["notices"][0]["minutes"], 10)
@@ -107,8 +110,7 @@ class Partner(unittest.TestCase):
 
     def test_members_see_only_their_bookings(self):
         consent = {"terms": True, "privacy": True, "health": True}
-        a = users.create(self.db, {**SAMPLE_PATIENT, "name": "가"}, consent)["id"]
-        b = users.create(self.db, {**SAMPLE_PATIENT, "name": "나"}, consent)["id"]
+        a, b = member(self.db, "가"), member(self.db, "나")
         self.ctx["user_id"] = a
         bid = self.book()
         mine = self.tool("list_my_bookings", {})[0]

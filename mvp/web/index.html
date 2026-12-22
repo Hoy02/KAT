@@ -39,10 +39,16 @@
     <section class="signup" id="signup" aria-labelledby="signup-title" hidden>
       <h2 id="signup-title">가입하고 시작하기</h2>
       <p class="muted">에이전트가 병원을 찾고 예약할 때 쓰는 정보입니다. 실제 개인정보는 넣지 마세요.</p>
-      <div class="signup__users" id="signup-users" hidden>
+      <form class="profile signup__form" id="login-form" novalidate>
         <h3>이미 가입했어요</h3>
-        <ul id="user-list"></ul>
-      </div>
+        <div class="profile__grid">
+          <label class="profile__wide">이메일<input name="email" type="email" inputmode="email" autocomplete="username" required></label>
+          <label class="profile__wide">비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+        </div>
+        <p class="profile__msg" id="login-msg" role="status"></p>
+        <div class="profile__actions"><button type="submit" class="btn btn--primary">로그인</button></div>
+      </form>
+      <h3>처음이에요</h3>
       <form class="profile signup__form" id="signup-form" novalidate>
         <div class="profile__grid">
           <label>이름 (필수)<input name="name" autocomplete="off" required></label>
@@ -52,7 +58,8 @@
           <label>성별<input name="gender" autocomplete="off"></label>
           <label>나이대<input name="age_group" autocomplete="off" placeholder="예: 30대"></label>
           <label class="profile__wide">연락처<input name="phone" type="tel" inputmode="tel" autocomplete="off"></label>
-          <label class="profile__wide">이메일<input name="email" type="email" inputmode="email" autocomplete="off"></label>
+          <label class="profile__wide">이메일 (필수, 로그인에 사용)<input name="email" type="email" inputmode="email" autocomplete="username" required></label>
+          <label class="profile__wide">비밀번호 (필수, 8자 이상)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
           <label class="profile__wide">숙소 지역<input name="stay_area" autocomplete="off"></label>
           <label>입국일 (필수)<input name="stay_from" type="date" required></label>
           <label>출국일 (필수)<input name="stay_to" type="date" required></label>

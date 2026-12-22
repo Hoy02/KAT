@@ -7,7 +7,7 @@
 import json
 from datetime import datetime, time, timedelta, timezone
 
-from . import db, hospitals
+from . import db, hospitals, retention
 from .kat import DONE, digits, fetch_transcript, mask
 from .prompt import build
 
@@ -73,8 +73,9 @@ class Worker:
              "inputs": {}, "timeLimit": c["time_limit"]},
             idempotency_key=f"mvp-req{req['id']}-try{attempt}",  # 재시작 후 같은 시도를 다시 보내도 중복 발신되지 않게 고정
         )
-        db.run(c["db"], "INSERT IGNORE INTO calls (call_request_id, kat_request_id, phone, prompt, started_at) VALUES (?, ?, ?, ?, ?)",
-               req["id"], res["requestId"], phone, prompt, iso(now))
+        keep = (now.astimezone(KST).date() + timedelta(days=retention.days("TRANSCRIPT_RETAIN_DAYS"))).isoformat()
+        db.run(c["db"], "INSERT IGNORE INTO calls (call_request_id, kat_request_id, phone, prompt, started_at, retain_until) VALUES (?, ?, ?, ?, ?, ?)",
+               req["id"], res["requestId"], phone, prompt, iso(now), keep)
         self._set_req(req["id"], status="calling", attempts=attempt, note=None)
         print(f"[발신] 요청 {req['id']} → {mask(phone)} ({attempt}회차)")
 

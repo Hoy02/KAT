@@ -13,7 +13,7 @@ from datetime import date, datetime, time
 
 import pymysql
 
-from . import db, hospitals
+from . import crypto, db, hospitals
 from .worker import KST, iso
 
 STATUS_KO = {"requested": "병원 확인 대기", "confirmed": "확정", "alternative": "대안 일정 제안", "canceled": "취소",
@@ -279,9 +279,8 @@ def create_booking(path: str, h: dict, proc: str, d: str, t: str, answers: dict,
         stmts += [("INSERT INTO consents (user_id, kind, version, agreed_at, channel) VALUES (?, 'health', 'booking', UTC_TIMESTAMP(), 'agent')", user_id),
                   ("SET @c = LAST_INSERT_ID()",)]
     for k, v in answers.items():
-        # shortcut: 암호화 전이라 평문 UTF-8 로 저장, 운영 전에 앱 암호화(키 관리 포함)로 교체 — 6단계
         stmts.append(("INSERT INTO booking_answers (booking_id, field_key, value, is_sensitive, consent_id) VALUES (@b, ?, ?, ?, IF(?, @c, NULL))",
-                      k, v.encode(), k in sensitive, k in sensitive))
+                      k, crypto.seal(v), k in sensitive, k in sensitive))  # 답변은 모두 암호화 (민감 여부는 병원이 정한 표시일 뿐)
     stmts.append(("SELECT @b AS id",))
     try:
         bid = db.batch(path, stmts)[0]["id"]
@@ -349,7 +348,7 @@ def hospital_act(path: str, hid: int, bid: int, action: str, times=None, message
 def admin_booking(path: str, b: dict) -> dict:
     """관리자 화면용: 환자 정보와 사전 질문 답변을 포함."""
     p = json.loads(b["patient_snapshot"])
-    answers = {r["field_key"]: bytes(r["value"]).decode() for r in
+    answers = {r["field_key"]: crypto.unseal(r["value"]) for r in
                db.rows(path, "SELECT field_key, value FROM booking_answers WHERE booking_id = ?", b["id"])}
     history = [{"at": r["at"], "by": ACTOR_KO[r["actor"]], "status": r["status"], "note": r["note"] or ""} for r in
                db.rows(path, "SELECT DATE_FORMAT(CONVERT_TZ(at, '+00:00', '+09:00'), '%Y-%m-%dT%H:%i+09:00') AS at, actor, status, note "
@@ -390,21 +389,29 @@ def inbox(path: str, hid: int) -> dict:
 
 
 # ---------------------------------------------------------------------------- 관리자 HTTP API
-def handle_admin(method: str, path_: str, query: dict, body: dict, dbpath: str):
+def handle_admin(method: str, path_: str, query: dict, body: dict, dbpath: str, staff: dict):
     """/api/admin/... 요청 처리. (상태 코드, JSON) 또는 None(없는 경로).
-    shortcut: 인증 없음(내 PC 테스트 콘솔), 외부 공개 전에 hospital_staff 로그인 추가 — 6단계"""
+    staff: 로그인한 병원 관리자 세션 (auth.staff_session). 자기 병원만 볼 수 있고, 환자 정보 열람·변경은 audit_log 에 남긴다."""
     parts = path_.strip("/").split("/")[2:]  # api/admin/ 뒤
+    log = lambda action, table, target: db.audit(dbpath, "staff", staff["id"], action, table, target, staff.get("ip"))
     try:
         if parts == ["hospitals"] and method == "GET":
-            return 200, {"hospitals": [{"id": h["id"], "name": h["name"], "area": h["area"]} for h in partners(dbpath)]}
+            return 200, {"hospitals": [{"id": h["id"], "name": h["name"], "area": h["area"]} for h in partners(dbpath)
+                                       if h["id"] == staff["hospital_id"]]}
         if not parts or not parts[0].isdigit():
             return None
         hid, rest = int(parts[0]), parts[1:]
+        if hid != staff["hospital_id"]:
+            return 403, {"error": "이 병원의 관리자가 아닙니다"}
         _partner(dbpath, hid)
         if rest == ["inbox"] and method == "GET":
-            return 200, inbox(dbpath, hid)
+            out = inbox(dbpath, hid)
+            log("view", "bookings", f"hospital:{hid}")  # 환자 연락처·사전 질문 답변 열람
+            return 200, out
         if len(rest) == 2 and rest[0] == "bookings" and rest[1].isdigit() and method == "POST":
-            return 200, hospital_act(dbpath, hid, int(rest[1]), str(body.get("action")), body.get("times"), body.get("message") or "")
+            out = hospital_act(dbpath, hid, int(rest[1]), str(body.get("action")), body.get("times"), body.get("message") or "")
+            log(str(body.get("action")), "bookings", rest[1])
+            return 200, out
         if rest == ["notices", "read"] and method == "POST":
             db.run(dbpath, "UPDATE notices n JOIN bookings b ON b.id = n.booking_id SET n.read_at = UTC_TIMESTAMP() "
                            "WHERE n.read_at IS NULL AND b.hospital_id = ?", hid)
@@ -415,11 +422,15 @@ def handle_admin(method: str, path_: str, query: dict, body: dict, dbpath: str):
             return 200, {"date": d, "grid": day_grid(dbpath, hid, d)}
         if rest == ["slots"] and method == "POST":
             d = str(body.get("date"))
-            return 200, {"date": d, "grid": set_slot(dbpath, hid, d, str(body.get("time")), body.get("open") is True)}
+            out = {"date": d, "grid": set_slot(dbpath, hid, d, str(body.get("time")), body.get("open") is True)}
+            log("update", "slot_overrides", f"{hid}:{d}")
+            return 200, out
         if rest == ["profile"] and method == "GET":
             return 200, {"profile": profile(dbpath, _partner(dbpath, hid))}
         if rest == ["profile"] and method == "POST":
-            return 200, {"profile": save_profile(dbpath, hid, body.get("profile"))}
+            out = {"profile": save_profile(dbpath, hid, body.get("profile"))}
+            log("update", "partner_settings", hid)
+            return 200, out
     except ValueError as e:
         return 400, {"error": str(e) if "Invalid isoformat" not in str(e) else "날짜는 YYYY-MM-DD 형식이어야 합니다"}
     except (TypeError, AttributeError, KeyError):

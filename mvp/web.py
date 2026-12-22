@@ -10,12 +10,13 @@ import os
 import threading
 import time
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import anthropic
 
-from . import db, followup, partner, sms, users
+from . import auth, db, followup, partner, sms, users
 from .agent import make_ctx, run_turn, user_message
 from .agent_data import SAMPLE_PATIENT
 from .worker import KST
@@ -128,7 +129,8 @@ class Session:
         return None
 
     def login(self, uid) -> str | None:
-        """shortcut: 비밀번호·본인 인증 없이 회원을 고른다(내 PC 전용 테스트 콘솔), 외부 공개 전에 인증 추가"""
+        """이 콘솔의 환자를 그 회원으로 바꾼다. 비밀번호 확인(auth.login_member)이나 가입 직후에만 부른다.
+        shortcut: 콘솔 하나에 회원 한 명(단일 세션), 여러 사람이 동시에 쓰려면 회원 세션을 쿠키로 분리"""
         u = users.get(self.ctx["db"], uid) if isinstance(uid, int) else None
         if not u:
             return "없는 회원입니다"
@@ -156,9 +158,11 @@ def make_handler(s: Session):
         def log_message(self, *a):
             pass
 
-        def send(self, code: int, body, ctype="application/json"):
+        def send(self, code: int, body, ctype="application/json", cookie: str | None = None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
             self.send_response(code)
+            if cookie is not None:  # 관리자 세션: 스크립트가 읽지 못하고 다른 사이트 요청에는 실리지 않게
+                self.send_header("Set-Cookie", f"admin={cookie}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age={auth.SESSION_TTL if cookie else 0}")
             self.send_header("Content-Type", f"{ctype}; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
@@ -172,6 +176,29 @@ def make_handler(s: Session):
                 return d if isinstance(d, dict) else {}
             except (ValueError, json.JSONDecodeError):
                 return {}
+
+        def staff(self) -> dict | None:
+            c = SimpleCookie(self.headers.get("Cookie", "")).get("admin")
+            st = auth.staff_session(c.value if c else None)
+            return {**st, "ip": self.client_address[0]} if st else None
+
+        def admin(self, method: str, path: str, q: dict, d: dict):
+            """/api/admin: 로그인·로그아웃은 누구나, 나머지는 병원 관리자 세션이 있어야 한다."""
+            if path == "/api/admin/login" and method == "POST":
+                try:
+                    token = auth.login_staff(s.ctx["db"], d.get("email"), d.get("password"), self.client_address[0])
+                except ValueError as e:
+                    return self.send(401, {"error": str(e)})
+                return self.send(200, {"hospital_id": auth.staff_session(token)["hospital_id"]}, cookie=token)
+            if path == "/api/admin/logout" and method == "POST":
+                c = SimpleCookie(self.headers.get("Cookie", "")).get("admin")
+                auth.logout_staff(c.value if c else None)
+                return self.send(200, {"ok": True}, cookie="")
+            staff = self.staff()
+            if not staff:
+                return self.send(401, {"error": "병원 관리자 로그인이 필요합니다", "login": True})
+            r = partner.handle_admin(method, path, q, d, s.ctx["db"], staff)
+            return self.send(*r) if r else self.send(404, {"error": "없는 경로"})
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
@@ -187,14 +214,11 @@ def make_handler(s: Session):
                                        "kakao_js_key": os.getenv("KAKAO_JS_KEY", "").strip()})
             q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
             if path.startswith("/api/admin/"):
-                r = partner.handle_admin("GET", path, q, {}, s.ctx["db"])
-                return self.send(*r) if r else self.send(404, {"error": "없는 경로"})
+                return self.admin("GET", path, q, {})
             if path == "/api/bookings":
                 if s.user_id is None:
                     return self.send(200, {"bookings": [], "calls": [], "waitlist": []})
                 return self.send(200, partner.my_bookings(s.ctx["db"], s.user_id))
-            if path == "/api/users":
-                return self.send(200, {"users": users.listing(s.ctx["db"])})
             if path == "/api/events":
                 try:
                     since = int(q.get("since", 0))
@@ -208,8 +232,7 @@ def make_handler(s: Session):
         def do_POST(self):
             d = self.body()
             if self.path.startswith("/api/admin/"):
-                r = partner.handle_admin("POST", self.path, {}, d, s.ctx["db"])
-                return self.send(*r) if r else self.send(404, {"error": "없는 경로"})
+                return self.admin("POST", self.path, {}, d)
             if self.path == "/api/chat":
                 text = str(d.get("text") or "").strip()[:2000]
                 if not text:
@@ -238,13 +261,13 @@ def make_handler(s: Session):
                 if self.path == "/api/logout":
                     s.logout()
                     return self.send(200, {"ok": True})
-                if self.path == "/api/signup":
-                    try:
-                        uid = users.create(s.ctx["db"], d.get("patient"), d.get("consents"))["id"]
-                    except ValueError as e:
-                        return self.send(400, {"error": str(e)})
-                else:
-                    uid = d.get("user_id")
+                try:
+                    if self.path == "/api/signup":
+                        uid = users.create(s.ctx["db"], d.get("patient"), d.get("consents"), d.get("password"))["id"]
+                    else:
+                        uid = auth.login_member(s.ctx["db"], d.get("email"), d.get("password"), self.client_address[0])["id"]
+                except ValueError as e:
+                    return self.send(400 if self.path == "/api/signup" else 401, {"error": str(e)})
                 err = s.login(uid)
                 return self.send(400, {"error": err}) if err else self.send(200, {"user": {"id": s.user_id, "name": s.ctx["patient"]["name"]}})
             if self.path == "/api/sim/hospital-sms":  # 테스트 콘솔 전용: 병원 답장이 온 것처럼

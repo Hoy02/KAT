@@ -99,3 +99,9 @@ def next_event(path: str, user_id, tries: int) -> dict | None:
 
 def payload(req: dict) -> dict:
     return json.loads(req["payload"])
+
+
+def audit(path: str, actor_type: str, actor_id, action: str, table: str, target, ip: str | None = None) -> None:
+    """누가 무엇을 열람·변경했는지 (민감 정보, 관리자 작업, 로그인). actor_type: user | staff | admin | agent | system"""
+    run(path, "INSERT INTO audit_log (actor_type, actor_id, action, target_table, target_id, ip) VALUES (?, ?, ?, ?, ?, ?)",
+        actor_type, None if actor_id is None else str(actor_id), action, table, str(target), ip)

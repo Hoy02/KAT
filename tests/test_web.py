@@ -93,7 +93,7 @@ class Proactive(unittest.TestCase):
             self.s = web.Session()
         from mvp import users
         consent = {"terms": True, "privacy": True, "health": True}
-        self.me, self.other = (users.create(self.path, {**web.SAMPLE_PATIENT, "name": n}, consent)["id"] for n in ("가", "나"))
+        self.me, self.other = member(self.path, "가"), member(self.path, "나")
         self.s.user_id = self.ctx["user_id"] = self.me
 
     def test_only_logged_in_members_events(self):
@@ -183,8 +183,11 @@ class Users(unittest.TestCase):
         ok = {"terms": True, "privacy": True, "health": True}
         rina = {**web.SAMPLE_PATIENT, "name": "리나", "nationality": "일본"}
         self.assertEqual(self.status("/api/chat", {"text": "안녕"}), 401, "가입 전에는 대화 불가")
-        self.assertEqual(self.status("/api/signup", {"patient": rina, "consents": {**ok, "health": False}}), 400, "필수 동의 없으면 가입 불가")
-        uid = self.post("/api/signup", {"patient": rina, "consents": ok})["user"]["id"]
+        pw = "test-password-1"
+        self.assertEqual(self.status("/api/signup", {"patient": rina, "consents": {**ok, "health": False}, "password": pw}), 400, "필수 동의 없으면 가입 불가")
+        self.assertEqual(self.status("/api/signup", {"patient": rina, "consents": ok, "password": "short"}), 400, "짧은 비밀번호 불가")
+        uid = self.post("/api/signup", {"patient": rina, "consents": ok, "password": pw})["user"]["id"]
+        self.assertEqual(self.status("/api/signup", {"patient": rina, "consents": ok, "password": pw}), 400, "같은 이메일로 두 번 가입 불가")
         self.assertEqual(self.s.ctx["patient"]["name"], "리나")
         self.assertFalse(users.consents(self.path, uid)["marketing"])
         self.assertTrue(users.consents(self.path, uid)["health"])
@@ -196,18 +199,19 @@ class Users(unittest.TestCase):
             partner.create_booking(self.path, h, "보톡스", "2026-12-24", "15:00", {}, False, web.SAMPLE_PATIENT, member(self.path, "남"))
         mine = json.loads(urllib.request.urlopen(self.url + "/api/bookings").read())
         self.assertEqual([b["procedure"] for b in mine["bookings"]], ["리쥬란"], "다른 회원의 예약은 안 보임")
-        other = self.post("/api/signup", {"patient": web.SAMPLE_PATIENT, "consents": ok})["user"]["id"]
+        other = self.post("/api/signup", {"patient": {**web.SAMPLE_PATIENT, "email": "other@example.com"}, "consents": ok, "password": pw})["user"]["id"]
         self.assertEqual(self.s.ctx["user_id"], other)
-        self.post("/api/login", {"user_id": uid})
+        self.post("/api/login", {"email": rina["email"].upper(), "password": pw})
         self.assertEqual(self.s.ctx["patient"]["stay_area"], "명동")
-        self.assertEqual(self.status("/api/login", {"user_id": 999}), 400)
+        self.assertEqual(self.status("/api/login", {"email": rina["email"], "password": "wrong-password"}), 401)
+        self.assertEqual(self.status("/api/login", {"user_id": uid}), 401, "회원 번호만으로는 로그인 불가")
         self.post("/api/logout", {})
         self.assertIsNone(self.s.user_id)
 
     def test_simulated_hospital_sms(self):
         from mvp import db, sms
         ok = {"terms": True, "privacy": True, "health": True}
-        uid = self.post("/api/signup", {"patient": web.SAMPLE_PATIENT, "consents": ok})["user"]["id"]
+        uid = self.post("/api/signup", {"patient": web.SAMPLE_PATIENT, "consents": ok, "password": "test-password-1"})["user"]["id"]
         db.run(self.path, "INSERT INTO call_requests (id, hospital_id, payload, status, user_id) VALUES (1, 305, '{}', 'done', ?)", uid)
         sim = {"ref": "C-1", "content": "예약금 안내드립니다"}
         self.assertEqual(self.status("/api/sim/hospital-sms", sim), 400, "병원에 보낸 문자가 없으면 흉내 불가")
