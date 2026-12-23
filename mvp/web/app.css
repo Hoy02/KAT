@@ -205,6 +205,7 @@ body { min-height: 100dvh; }
 
 /* 병원 상세 카드 */
 .detailcard { flex: none; align-self: flex-start; width: min(100%, 28rem); display: grid; gap: var(--space-xs); padding: var(--space-md); border-radius: var(--radius-input); background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); font-size: var(--text-sm); }
+.detailcard__badge { padding-left: var(--space-xs); border-left: 2px solid var(--color-ink); }
 .detailcard__links { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); }
 .detailcard__links a { color: var(--color-accent-deep); }
 .detailcard__links a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }

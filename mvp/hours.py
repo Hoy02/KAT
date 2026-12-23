@@ -350,6 +350,8 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
     """영업시간을 모르거나 오래됐으면 조사해 저장하고, 새로 읽은 병원 정보를 돌려준다. 조사할 수 없으면 h 그대로."""
     if client is None or not (force or due(h, now)):
         return h
+    if not h.get("home_ok", True):  # 확인하지 않은 공공데이터 주소에서 시작하지 않는다
+        h = {**h, "homepage": ""}
     progress.step("research", topic="hours")
     try:
         found = research(client, os.getenv("HOURS_MODEL") or model, h, now.astimezone(KST).date())

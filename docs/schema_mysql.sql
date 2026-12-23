@@ -7,7 +7,7 @@ SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
-  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
@@ -130,6 +130,21 @@ CREATE TABLE hospital_facts (
   PRIMARY KEY (hospital_id, field),
   CONSTRAINT fk_fact_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 상세 정보 (오시는 길, 의료진, 예약 링크 …)';
+
+CREATE TABLE hospital_registry (
+  hospital_id        BIGINT UNSIGNED PRIMARY KEY,
+  inbound_listed     BOOLEAN NOT NULL DEFAULT TRUE,     -- 외국인환자 유치기관 명단과 대조됨. 행이 없으면 '명단에서 못 찾음'이지 미등록이 아님
+  as_of              DATE NOT NULL,                     -- 받은 파일의 날짜 (등록 확인일이 아님)
+  opened_on          DATE NULL,
+  doctors            SMALLINT UNSIGNED NULL,
+  derm_specialists   SMALLINT UNSIGNED NULL,            -- 피부과 전문의 수. 진료과목에 피부과가 있어도 0명일 수 있음
+  ps_specialists     SMALLINT UNSIGNED NULL,
+  specialists        VARCHAR(300) NOT NULL DEFAULT '',  -- 전문의 과목별 인원 원문
+  raw_phone          VARCHAR(40)  NOT NULL DEFAULT '',  -- 고치기 전 원문
+  raw_homepage       VARCHAR(300) NOT NULL DEFAULT '',
+  issues             VARCHAR(300) NOT NULL DEFAULT '',  -- 불러올 때 고치거나 버린 것
+  CONSTRAINT fk_registry_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='공공데이터 원본 정보. 틀릴 수 있으므로 확인된 사실과 나눠 둔다';
 
 CREATE TABLE contact_optouts (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

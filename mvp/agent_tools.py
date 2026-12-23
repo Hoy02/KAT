@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 from . import db, details, homepage, hospitals, hours, partner, prices, quotes, sms
-from .agent_data import AREA_ALIASES
+from .agent_data import AREA_ALIASES, AREA_DONGS
 from .prompt import validate
 from .schedule import KST, iso, next_open
 
@@ -103,7 +103,7 @@ def _hours_source(h: dict) -> str:
 
 def _with_home(h: dict, ctx: dict) -> dict:
     """홈페이지를 모르면 웹에서 찾아 저장한다. 그래야 이어지는 조사가 그 홈페이지에서 시작한다 (환자 정보는 넘기지 않음)."""
-    if h["homepage"] or h["partner"]:
+    if h["home_ok"] or h["partner"]:
         return h
     return homepage.ensure(ctx["db"], h, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
 
@@ -115,10 +115,14 @@ def _with_hours(h: dict, ctx: dict) -> dict:
     return hours.ensure(ctx["db"], h, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
 
 
+MAX_FOUND, MAX_UNSURE = 8, 5  # 검색 결과로 보내는 병원 수 (천 곳이 넘어 전부 보내면 느리고 비싸다)
+
+
 def _summary(h: dict, ctx: dict) -> dict:
     now = _now(ctx)
     nxt = next_open(h["hours"], now, CALL_SEC)
     return {**{k: h[k] for k in ("id", "name", "partner", "area", "address", "phone", "departments", "procedures", "interpreter")},
+            **({"derm_specialists": h["registry"]["derm_specialists"], "inbound_listed": h["registry"]["inbound_listed"], "public_data_as_of": h["registry"]["as_of"]} if h["registry"] else {}),
             "hours": _hours_text(h) + _hours_source(h),
             "call_window": {"known": h["hours"]["known"], "now": _kst(now), "open_now": bool(nxt and nxt <= now), "next_open": _kst(nxt) if nxt else None}}
 
@@ -247,12 +251,26 @@ def list_my_bookings(inp, ctx):
 # ---------------------------------------------------------------------------- 툴 구현
 def search_hospitals(inp, ctx):
     area, proc, lang = _str(inp, "area", False), _str(inp, "procedure", False), _str(inp, "language", False)
-    name = (_str(inp, "name", False) or "").replace(" ", "")
-    found = [h for h in (_merged(h, ctx) for h in hospitals.load(ctx["db"]))
-             if (not name or name in h["name"].replace(" ", "")) and (not area or area in h["area"] or AREA_ALIASES.get(area, "\0") in h["area"]) and (not proc or proc in h["procedures"])
-             and (not lang or lang in h["interpreter"])]
+    name, spec = (_str(inp, "name", False) or "").replace(" ", ""), inp.get("dermatologist") is True
+    pool = [h for h in (_merged(h, ctx) for h in hospitals.load(ctx["db"]))
+             if (not name or name in h["name"].replace(" ", "")) and (not lang or lang in h["interpreter"])
+             and (not spec or (h["registry"] or {}).get("derm_specialists") or not h["registry"] and "피부과 전문의" in str(h.get("profile")))]
+    spots = AREA_DONGS.get(re.sub(r"(역|동|거리)$", "", area) if area and area not in AREA_DONGS else area, (area,)) if area else ("",)
+    near = [h for h in pool if any(s in h["area"] for s in spots)] or [h for h in pool if area in h["address"]]
+    if area and not near:  # 동네 이름이 주소에 없으면 구 전체로 넓힌다
+        near = [h for h in pool if AREA_ALIASES.get(area, "\0") in h["area"]]
+    said = {r["hospital_id"] for r in db.rows(ctx["db"], "SELECT hospital_id FROM hospital_facts WHERE field = 'treatments' AND INSTR(value, ?)", proc)} if proc else set()
+    found = [h for h in near if not proc or proc in h["procedures"] or h["id"] in said]
     # 파트너 우선 노출은 법무 검토 전이라 이름순으로만 정렬
-    return {"hospitals": [_summary(h, ctx) for h in sorted(found, key=lambda h: h["name"])],
+    order = lambda hs: sorted(hs, key=lambda h: h["name"])
+    more = order(h for h in near if h not in found)[:MAX_UNSURE] if proc and len(found) < MAX_FOUND else []
+    out = {"total": len(found), "hospitals": [_summary(h, ctx) for h in order(found)[:MAX_FOUND]]}
+    if len(found) > MAX_FOUND:
+        out["too_many"] = f"{len(found)}곳 중 이름순 {MAX_FOUND}곳만 보냈습니다. 추천이나 순위가 아닙니다. 동네(동 이름)나 피부과 전문의 여부로 좁힐지 사용자에게 물으세요."
+    if more:
+        out["not_confirmed"] = {"total": len(near) - len(found), "examples": [{k: h[k] for k in ("id", "name", "area")} for h in more],
+                                "note": f"근처 병원이지만 {proc} 을(를) 하는지 확인되지 않은 곳입니다. 한다고 말하지 말고, 원하면 get_hospital_details 로 확인하겠다고 하세요."}
+    return {**out,
             "note": "partner=false 인 병원은 등록 정보가 없어 가격·의료진·예약 가능 시간은 AI 전화로 문의해야 함"}
 
 
@@ -285,7 +303,7 @@ def get_hospital_details(inp, ctx):
     h = _hospital(inp, ctx)
     d = details.view(ctx["db"], h)
     prices = quotes.known(ctx["db"], h["id"], now)
-    return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] or None, **d,
+    return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] if h["home_ok"] else None, **d,
             **({"known_prices": prices} if prices else {}),
             "message": "facts 와 known_prices 에 있는 것만 말하고 확인일을 밝히세요. missing 과 not_checked_here 는 '아직 확인하지 못했다'고 솔직하게 알리고, "
                        "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술은 facts 의 treatments 로만 말합니다(검색 결과의 procedures 는 샘플). 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
@@ -400,6 +418,8 @@ def request_booking(inp, ctx):
 
 def send_inquiry_sms(inp, ctx):
     h = _hospital(inp, ctx)
+    if not h["phone"]:
+        raise ToolError(NO_PHONE)
     if h["partner"]:
         raise ToolError("파트너 병원은 get_hospital_profile·get_slots·request_booking 으로 처리하세요.")
     proc, content, shots = _str(inp, "procedure"), _sms_text(ctx, h["id"], _str(inp, "content")), _shots(inp)
@@ -447,6 +467,9 @@ SMS_STATUS = {"mock": "모의 발송으로 기록했습니다(SMS_MODE=kat 이 �
               "sent": "병원에 문자를 보냈습니다. 답장이 오면 알려 드립니다."}
 
 
+NO_PHONE = "이 병원은 전화번호가 확인되지 않아 전화나 문자로 문의할 수 없습니다. 홈페이지나 다른 연락 방법을 안내하세요."
+
+
 def place_inquiry_call(inp, ctx):
     h = _hospital(inp, ctx)
     if h["partner"]:
@@ -465,6 +488,8 @@ def place_inquiry_call(inp, ctx):
     _price_known(h, req["procedure"], req["shots"], req["purpose"], ctx)
     req["listed"] = quotes.listed(ctx["db"], h["id"], req["procedure"], req["shots"], _now(ctx))
     req["ask"] = quotes.to_ask(ctx["db"], h["id"], req["procedure"], req["shots"], _now(ctx))  # 통화에서 물을 가격의 빈칸
+    if not h["phone"]:
+        raise ToolError(NO_PHONE)
     if h["opted_out"]:
         raise ToolError(f"{h['name']} 은 AI 전화 수신을 거부한 병원입니다. 전화할 수 없습니다.")
     fallback = _str(inp, "fallback_sms", False)
@@ -729,7 +754,8 @@ TOOLS = [
      "input_schema": _obj({"name": {**S, "description": "병원 이름 (사용자가 병원을 이름으로 말했을 때. 다른 조건 없이 이름만으로 찾는다)"},
                            "area": {**S, "description": "지역 (예: 강남, 명동, 홍대, 서초구, 신사동)"},
                            "procedure": {**S, "description": "시술 이름 (예: 리쥬란)"},
-                           "language": {**S, "description": "통역이 필요한 언어 (예: 영어)"}}, [])},
+                           "language": {**S, "description": "통역이 필요한 언어 (예: 영어)"},
+                           "dermatologist": {"type": "boolean", "description": "사용자가 피부과 전문의가 있는 곳을 원할 때만 true"}}, [])},
     {"name": "get_hospital_profile",
      "description": "병원이 직접 등록한 가격·패키지·담당 의료진·유의사항·준비물·취소 정책·예약 전 필요한 항목을 가져온다. 비파트너 병원이면 이미 확인해 둔 가격(known_prices)을 준다. 특정 병원의 가격, 누가 시술하는지, 준비물, 취소 규정을 물을 때, 그리고 파트너 병원에 예약하거나 비파트너 병원에 가격을 문의하기 전에 반드시 호출한다. 여기 있는 정보로 답할 수 있으면 전화하지 않는다.",
      "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},

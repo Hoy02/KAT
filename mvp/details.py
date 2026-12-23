@@ -285,7 +285,7 @@ def save(path: str, h: dict, found: list[dict], chans: dict, now: datetime) -> N
 
 def due(path: str, h: dict, now: datetime) -> bool:
     r = db.one(path, "SELECT checked_at FROM hospital_facts WHERE hospital_id = ? AND field = ?", h["id"], TRIED)
-    return bool(h["homepage"]) and (not r or now - datetime.fromisoformat(r["checked_at"]) > FRESH)
+    return bool(h["homepage"]) and h.get("home_ok", True) and (not r or now - datetime.fromisoformat(r["checked_at"]) > FRESH)
 
 
 def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, force: bool = False) -> None:
@@ -304,6 +304,16 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
         log({"detail_research": h["id"], "found": found, "channels": {k: v[0] for k, v in chans.items()}})
 
 
+def public_record(h: dict) -> dict | None:
+    """공공데이터에서 온 정보. 확인된 사실과 섞이지 않게 기준일과 함께 따로 둔다."""
+    g = h.get("registry")
+    if not g:
+        return None
+    return {"as_of": g["as_of"], "inbound_listed": g["inbound_listed"], "opened_on": g["opened_on"], "doctors": g["doctors"], "derm_specialists": g["derm_specialists"],
+            "specialists": g["specialists"] or None, "note": "공공데이터라 늦거나 틀릴 수 있음. 명단에서 확인됐다고만 하고, 등록이 지금도 유효한지는 방문 전에 확인하라고 알릴 것. "
+            "진료과목에 피부과가 있는 것과 피부과 전문의가 있는 것은 다름"}
+
+
 def view(path: str, h: dict) -> dict:
     """에이전트·화면에 보여 줄 모양: 확인한 것(출처·확인일 포함), 링크, 아직 모르는 것."""
     got = rows(path, h["id"])
@@ -311,11 +321,12 @@ def view(path: str, h: dict) -> dict:
     src = {"web": "병원 홈페이지", "call": "병원 통화", "sms": "병원 문자"}
     facts = [{"field": f, "name": name, "value": got[f]["value"], "source": src[got[f]["source"]], "source_url": got[f]["source_url"] or None, "checked_on": day(got[f])}
              for f, (name, _) in FIELDS.items() if f in got]
-    links = [{"name": "홈페이지", "url": h["homepage"]}] if h["homepage"] else []
+    links = [{"name": "홈페이지", "url": h["homepage"]}] if h["homepage"] and h.get("home_ok", True) else []
     links += [{"name": name, "url": got[k]["value"]} for k, name in LINKS.items() if k in got]
     return {"facts": facts, "links": links, "site_languages": got[SITE_LANG]["value"] if SITE_LANG in got else None,
             "missing": [{"field": f, "name": name, "name_en": NAMES_EN[f], "ask": ask} for f, (name, ask) in FIELDS.items() if ask and f not in got],
-            "not_checked_here": ["외국인환자 유치기관 등록 여부", "평점·후기"]}
+            "public_record": public_record(h),
+            "not_checked_here": ([] if h.get("registry") else ["외국인환자 유치기관 등록 여부"]) + ["평점·후기"]}
 
 
 def main(argv: list[str]) -> None:

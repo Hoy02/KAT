@@ -4,7 +4,7 @@
   - 조사 AI 가 브라우저로 직접 연 페이지만 받는다
   - 그 사이트의 글자에서 주소(도로명+건물 번호), 병원명, 전화 중 두 가지 이상이 우리 정보와 같은지 코드로 대조한다
   - 병원이 직접 운영하는 사이트인지(병원 목록·예약 앱·블로그가 아닌지) 앞선 답을 모르는 채로 한 번 더 확인한다
-  - 이미 있는 주소는 바꾸지 않는다. 환자 정보는 넘기지 않는다
+  - 확인된 주소는 바꾸지 않는다. 공공데이터에 적힌 주소는 맞는지 먼저 확인하고(무료), 아니면 새로 찾는다. 환자 정보는 넘기지 않는다
 
 실행: python -m mvp.homepage 303 [309 …]     그 병원들 (다시 조사)
       python -m mvp.homepage --missing 20    홈페이지가 없는 비파트너 병원을 최대 20곳. 찾으면 진료시간과 상세 정보까지 이어서 조사한다
@@ -174,21 +174,53 @@ def research(client, model: str, h: dict, viewer=None) -> dict | None:
             viewer.close()
 
 
+def verify(h: dict, viewer=None) -> dict | None:
+    """이미 적혀 있는 홈페이지가 이 병원 것인지 브라우저로 열어 코드로만 대조한다 (AI 를 쓰지 않아 요금이 없다)."""
+    url, host = h["homepage"], (urlsplit(h["homepage"]).hostname or "").removeprefix("www.")
+    if NOT_OWN.search(host):
+        return None
+    own, viewer = viewer is None, viewer or browser.Viewer(key=KEY, links=LINK_WORDS)
+    try:
+        d = viewer.view(url)
+        text, todo = d["text"], [u for t, u in d["links"] if re.search(LINK_WORDS[0], f"{t} {u}", re.I)][:3]
+        for proof in [url, *todo]:
+            if proof != url:
+                text += "\n" + viewer.view(proof)["text"]
+            if same_hospital(h, text):
+                return {"url": url, "proof": proof, "name": h["name"], "matched": [k for k, v in matches(h, text).items() if v]}
+    except browser.BrowserError:
+        pass
+    finally:
+        if own:
+            viewer.close()
+    return None
+
+
 # ---------------------------------------------------------------------------- 저장
 def due(path: str, h: dict, now: datetime) -> bool:
-    if h["homepage"] or h["partner"]:
+    if h["home_ok"] or h["partner"]:
         return False
+    if h["homepage"]:  # 공공데이터에 적힌 주소를 아직 확인하지 않음
+        return True
     r = db.one(path, "SELECT checked_at FROM hospital_facts WHERE hospital_id = ? AND field = ?", h["id"], FIELD)
     return not r or now - datetime.fromisoformat(r["checked_at"]) > RETRY
 
 
 def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, force: bool = False) -> dict:
-    """홈페이지를 모르면 찾아 저장하고, 새로 읽은 병원 정보를 돌려준다. 못 찾으면 h 그대로."""
-    if client is None or h["homepage"] or h["partner"] or not (force or due(path, h, now)):
+    """홈페이지를 모르면 찾아 저장하고, 공공데이터에서 온 홈페이지면 맞는지 확인한다. 새로 읽은 병원 정보를 돌려준다. 못 찾으면 homepage 는 빈 문자열."""
+    if client is None or h["partner"] or h["home_ok"]:
         return h
-    progress.step("find_home")
+    listed, found = h["homepage"], None
+    if listed:
+        progress.step("check_home")
+        found = verify(h)
+        h = {**h, "homepage": ""}  # 확인 못 한 주소로는 조사하지 않는다
+    elif not (force or due(path, h, now)):
+        return h
     try:
-        found = research(client, os.getenv("HOURS_MODEL") or model, h)
+        if not found:
+            progress.step("find_home")
+            found = research(client, os.getenv("HOURS_MODEL") or model, h)
     except anthropic.APIError as e:  # 일시 오류: 시도한 것으로 치지 않는다
         if log:
             log({"homepage_research": h["id"], "error": type(e).__name__})
@@ -197,10 +229,11 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
     stmts = [("INSERT INTO hospital_facts (hospital_id, field, value, evidence, source, source_url, checked_at) VALUES (?, ?, ?, ?, 'web', ?, ?) AS n "
               "ON DUPLICATE KEY UPDATE value = n.value, evidence = n.evidence, source_url = n.source_url, checked_at = n.checked_at",
               h["id"], FIELD, f["url"], f"{f['name']} / 일치: {', '.join(f['matched'])}" if found else "", f["proof"][:500], iso(now))]
+    if listed or found:  # 맞지 않는 공공데이터 주소는 비운다 (원문은 hospital_registry 에 남는다)
+        stmts.append(("UPDATE hospitals SET homepage = ? WHERE id = ? AND homepage = ?", f["url"], h["id"], listed))
     if found:
-        stmts += [("UPDATE hospitals SET homepage = ? WHERE id = ? AND homepage = ''", f["url"], h["id"]),
-                  # 홈페이지 없이 찾다 실패한 진료시간은 바로 다시 찾게 한다
-                  ("DELETE FROM hospital_hours_info WHERE hospital_id = ? AND status = 'not_found' AND checked_at IS NULL", h["id"])]
+        stmts += [  # 홈페이지 없이 찾다 실패한 진료시간은 바로 다시 찾게 한다
+            ("DELETE FROM hospital_hours_info WHERE hospital_id = ? AND status = 'not_found' AND checked_at IS NULL", h["id"])]
     db.batch(path, stmts)
     progress.step("home", page=urlsplit(f["url"]).hostname, url=f["url"]) if found else progress.step("no_home")
     if log:
@@ -218,7 +251,7 @@ def main(argv: list[str]) -> None:
         limit = int(argv[1]) if len(argv) > 1 else 10
         todo = [h for h in hospitals.load(path) if due(path, h, now)][:limit]
     else:
-        todo = [h for a in argv if (h := hospitals.get(path, int(a))) and not h["homepage"] and not h["partner"]]
+        todo = [h for a in argv if (h := hospitals.get(path, int(a))) and not h["home_ok"] and not h["partner"]]
     if not todo:
         sys.exit("찾을 병원이 없습니다 (홈페이지가 없는 비파트너 병원만). 병원 id 를 주거나 --missing <개수> 를 쓰세요.")
     client, model = anthropic.Anthropic(), os.getenv("AGENT_MODEL", "").strip() or DEFAULT_MODEL

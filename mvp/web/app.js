@@ -197,7 +197,9 @@ function detailCard(d) {
   const names = d.missing.map((m) => (ko ? m.name : m.name_en)).join(", ");
   const buttons = [names && (ko ? ["병원에 물어보기", `${d.name}에 이것들을 문자로 물어봐 줘: ${names}`] : ["Ask the clinic", `Please text ${d.name} to ask about: ${names}`]),
     ko ? ["예약 문의", `${d.name}에 예약 문의하고 싶어`] : ["Book a visit", `I would like to book a visit at ${d.name}`]].filter(Boolean);
+  const p = d.public_record, badge = p && p.inbound_listed ? (ko ? `외국인환자 유치기관 명단에서 확인됨 (공공데이터 ${p.as_of} 기준)` : `Found in the government list of clinics registered for foreign patients (public data, ${p.as_of})`) : "";
   const el = add(`<h3>${esc(d.name)}</h3>
+    ${badge ? `<p class="detailcard__badge">${esc(badge)}</p>` : ""}
     ${names ? `<p class="muted">${ko ? "아직 모르는 것" : "Not confirmed yet"}: ${esc(names)}</p>` : ""}
     <p class="detailcard__links">${links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}</a>`).join("")}</p>
     <div class="approve__actions">${buttons.map(([label, text]) => `<button type="button" class="btn" data-say="${esc(text)}">${esc(label)}</button>`).join("")}</div>`, "detailcard");

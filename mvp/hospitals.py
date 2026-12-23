@@ -1,7 +1,7 @@
 """병원 마스터 조회: hospitals + 영업시간 + 시술 + 통역 + 수신거부.
 
 돌려주는 dict 는 예전 agent_data.HOSPITALS 와 같은 모양이다 (id, name, partner, area, address, phone, departments,
-lat, lng, hours, procedures, interpreter) + homepage, opted_out(전화), sms_opted_out(문자).
+lat, lng, hours, procedures, interpreter) + homepage, home_ok(확인한 홈페이지인가), registry(공공데이터, 없으면 None), opted_out(전화), sms_opted_out(문자).
 hours 는 {days: {요일: (시작, 종료, 점심 시작, 점심 끝)}, known, open_holidays, status, source, source_url, checked_at, tried_at, sample}. sample 은 확인한 적 없는 샘플 값.
 영업시간 행이 하나도 없으면 known=False (휴무가 아니라 모름).
 """
@@ -17,8 +17,11 @@ _OPTOUT = ("EXISTS (SELECT 1 FROM contact_optouts o WHERE o.hospital_id = h.id A
 def load(path: str, hid: int | None = None) -> list[dict]:
     where, args = ("WHERE h.id = ?", (hid,)) if hid is not None else ("", ())
     rows = db.rows(path, f"SELECT h.*, i.status AS hours_status, i.source AS hours_source, i.source_url, i.open_holidays, i.checked_at, i.tried_at, "
-                         f"ps.interpreter_langs, {_OPTOUT.format('call')} AS opted_out, {_OPTOUT.format('sms')} AS sms_opted_out "
+                         f"ps.interpreter_langs, g.as_of, g.opened_on, g.doctors AS doctor_count, g.derm_specialists, g.specialists, g.inbound_listed, "
+                         "(SELECT f.value FROM hospital_facts f WHERE f.hospital_id = h.id AND f.field = '_home') AS home_seen, "
+                         f"{_OPTOUT.format('call')} AS opted_out, {_OPTOUT.format('sms')} AS sms_opted_out "
                          "FROM hospitals h LEFT JOIN hospital_hours_info i ON i.hospital_id = h.id "
+                         "LEFT JOIN hospital_registry g ON g.hospital_id = h.id "
                          f"LEFT JOIN partner_settings ps ON ps.hospital_id = h.id {where} ORDER BY h.id", *args)
     days: dict[int, dict] = {}
     for d in db.rows(path, "SELECT hospital_id, weekday, open_time, close_time, break_start, break_end FROM hospital_hours "
@@ -34,6 +37,10 @@ def load(path: str, hid: int | None = None) -> list[dict]:
                     "area": f"{r['gu']} {r['dong']}".strip(), "address": r["address"], "phone": r["phone"],
                     "departments": r["departments"], "lat": r["lat"], "lng": r["lng"],
                     "homepage": r["homepage"],
+                    # 공공데이터에서 온 홈페이지는 그 병원 것이 맞는지 확인하기 전까지 False
+                    "home_ok": bool(r["homepage"]) and (r["source"] != "공공데이터" or r["home_seen"] == r["homepage"]),
+                    "registry": {"as_of": str(r["as_of"]), "opened_on": str(r["opened_on"]) if r["opened_on"] else None, "doctors": r["doctor_count"],
+                                 "derm_specialists": r["derm_specialists"], "specialists": r["specialists"], "inbound_listed": bool(r["inbound_listed"])} if r["as_of"] else None,
                     "hours": {"days": days.get(r["id"], {}), "known": r["id"] in days, "open_holidays": bool(r["open_holidays"]),
                               "sample": "샘플" in r["source"] and r["id"] in days and not r["checked_at"] and r["partner_status"] != "active",
                               "status": r["hours_status"], "source": r["hours_source"], "source_url": r["source_url"] or "",

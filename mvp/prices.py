@@ -291,7 +291,7 @@ def save(path: str, hid: int, proc: str, items: list[dict], now: datetime) -> in
 def due(path: str, h: dict, proc: str, now: datetime) -> bool:
     """홈페이지가 있고 최근에 찾아보지 않았을 때."""
     r = db.one(path, "SELECT c.tried_at FROM price_checks c JOIN procedures p ON p.id = c.procedure_id WHERE c.hospital_id = ? AND p.name_ko = ?", h["id"], proc)
-    return bool(h["homepage"]) and (not r or now - datetime.fromisoformat(r["tried_at"]) > RETRY)
+    return bool(h["homepage"]) and h.get("home_ok", True) and (not r or now - datetime.fromisoformat(r["tried_at"]) > RETRY)
 
 
 def ensure(path: str, h: dict, proc: str, client, model: str, now: datetime, log=None, force: bool = False) -> int:

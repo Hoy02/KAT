@@ -43,6 +43,7 @@ TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료�
 STEPS = {
     "research": ("병원 홈페이지에서 {topic} 찾기", "Looking for {topic} on the clinic's website"),
     "find_home": ("홈페이지 주소를 몰라 웹에서 찾기", "Searching for the clinic's website"),
+    "check_home": ("공공데이터에 적힌 홈페이지가 이 병원 것이 맞는지 확인", "Checking the listed website belongs to this clinic"),
     "same": ("같은 병원이 맞는지 주소로 확인: {page}", "Checking it is the same clinic: {page}"),
     "home": ("병원 홈페이지 찾음, 다음부터 쓰도록 저장: {page}", "Found and saved the clinic's website: {page}"),
     "no_home": ("공식 홈페이지를 찾지 못함", "Could not find an official website"),
