@@ -174,26 +174,40 @@ def research(client, model: str, h: dict, viewer=None) -> dict | None:
             viewer.close()
 
 
-def verify(h: dict, viewer=None) -> dict | None:
-    """이미 적혀 있는 홈페이지가 이 병원 것인지 브라우저로 열어 코드로만 대조한다 (AI 를 쓰지 않아 요금이 없다)."""
+def read_site(h: dict, viewer=None) -> dict:
+    """적혀 있는 홈페이지를 브라우저로 열어 글자를 모으고 이 병원 것인지 코드로만 대조한다 (AI 를 쓰지 않아 요금이 없다).
+    {same: 이 병원의 사이트인가, text, proof: 근거 페이지, matched, error}"""
     url, host = h["homepage"], (urlsplit(h["homepage"]).hostname or "").removeprefix("www.")
+    out = {"same": False, "text": "", "proof": url, "matched": [], "error": ""}
     if NOT_OWN.search(host):
-        return None
+        return out
     own, viewer = viewer is None, viewer or browser.Viewer(key=KEY, links=LINK_WORDS)
     try:
         d = viewer.view(url)
-        text, todo = d["text"], [u for t, u in d["links"] if re.search(LINK_WORDS[0], f"{t} {u}", re.I)][:3]
-        for proof in [url, *todo]:
+        out["text"], more = d["text"], [u for t, u in d["links"] if re.search(LINK_WORDS[0], f"{t} {u}", re.I)][:3]
+        for proof in [url, *more]:
             if proof != url:
-                text += "\n" + viewer.view(proof)["text"]
-            if same_hospital(h, text):
-                return {"url": url, "proof": proof, "name": h["name"], "matched": [k for k, v in matches(h, text).items() if v]}
-    except browser.BrowserError:
-        pass
+                try:
+                    out["text"] += "\n" + viewer.view(proof)["text"]
+                except browser.BrowserError:  # 하위 페이지 하나가 안 열려도 나머지로 판단한다
+                    continue
+            m = matches(h, out["text"])
+            if not out["same"] and same_hospital(h, out["text"]):
+                out.update(same=True, proof=proof)
+            out["matched"] = [k for k, v in m.items() if v]
+            if out["same"] and m["address"] and (m["phone"] or not h["phone"]):  # 볼 것을 다 봤다
+                break
+    except browser.BrowserError as e:
+        out["error"] = str(e)
     finally:
         if own:
             viewer.close()
-    return None
+    return out
+
+
+def verify(h: dict, viewer=None) -> dict | None:
+    s = read_site(h, viewer)
+    return {"url": h["homepage"], "proof": s["proof"], "name": h["name"], "matched": s["matched"], "site": s} if s["same"] else None
 
 
 # ---------------------------------------------------------------------------- 저장
@@ -235,9 +249,12 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
         stmts += [  # 홈페이지 없이 찾다 실패한 진료시간은 바로 다시 찾게 한다
             ("DELETE FROM hospital_hours_info WHERE hospital_id = ? AND status = 'not_found' AND checked_at IS NULL", h["id"])]
     db.batch(path, stmts)
+    if found and found.get("site"):  # 이미 읽은 글자로 주소·전화도 함께 대조해 쌓는다
+        from . import verify as checks
+        checks.from_site(path, {**h, "homepage": listed}, found["site"], now)
     progress.step("home", page=urlsplit(f["url"]).hostname, url=f["url"]) if found else progress.step("no_home")
     if log:
-        log({"homepage_research": h["id"], "found": found})
+        log({"homepage_research": h["id"], "found": {k: v for k, v in found.items() if k != "site"} if found else None})
     return hospitals.get(path, h["id"]) if found else h
 
 

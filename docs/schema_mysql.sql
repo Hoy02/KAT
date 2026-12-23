@@ -7,7 +7,7 @@ SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
-  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_checks, verify_queue, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
@@ -130,6 +130,28 @@ CREATE TABLE hospital_facts (
   PRIMARY KEY (hospital_id, field),
   CONSTRAINT fk_fact_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 상세 정보 (오시는 길, 의료진, 예약 링크 …)';
+
+CREATE TABLE hospital_checks (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  field         VARCHAR(20) NOT NULL,                -- homepage, address, phone, specialists
+  status        ENUM('confirmed','corrected','conflict','not_found') NOT NULL,  -- corrected: 근거가 분명해 고침, conflict: 달라서 병원에 물어야 함
+  listed_value  VARCHAR(300) NOT NULL DEFAULT '',    -- 검증 전 값
+  found_value   VARCHAR(300) NOT NULL DEFAULT '',
+  evidence      VARCHAR(500) NOT NULL DEFAULT '',    -- 근거 문구
+  source        ENUM('web','call','sms') NOT NULL,
+  source_url    VARCHAR(500) NOT NULL DEFAULT '',
+  checked_at    DATETIME NOT NULL,
+  KEY ix_check_latest (hospital_id, field, id),
+  CONSTRAINT fk_check_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 정보 검증 기록. 지우지 않고 쌓으며, 항목마다 가장 최근 줄이 지금 상태';
+
+CREATE TABLE verify_queue (
+  hospital_id   BIGINT UNSIGNED PRIMARY KEY,
+  seen          INT UNSIGNED NOT NULL DEFAULT 1,     -- 환자에게 보인 횟수. 많이 본 병원부터 검증한다
+  asked_at      DATETIME NOT NULL,
+  CONSTRAINT fk_queue_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='뒤에서 검증할 병원';
 
 CREATE TABLE hospital_registry (
   hospital_id        BIGINT UNSIGNED PRIMARY KEY,

@@ -36,7 +36,7 @@ def load(path: str, hid: int | None = None) -> list[dict]:
         out.append({"id": r["id"], "name": r["name"], "partner": r["partner_status"] == "active",
                     "area": f"{r['gu']} {r['dong']}".strip(), "address": r["address"], "phone": r["phone"],
                     "departments": r["departments"], "lat": r["lat"], "lng": r["lng"],
-                    "homepage": r["homepage"],
+                    "homepage": r["homepage"], "source": r["source"],
                     # 공공데이터에서 온 홈페이지는 그 병원 것이 맞는지 확인하기 전까지 False
                     "home_ok": bool(r["homepage"]) and (r["source"] != "공공데이터" or r["home_seen"] == r["homepage"]),
                     "registry": {"as_of": str(r["as_of"]), "opened_on": str(r["opened_on"]) if r["opened_on"] else None, "doctors": r["doctor_count"],

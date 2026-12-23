@@ -16,7 +16,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import auth, db, followup, partner, sms, users
+from . import auth, db, followup, partner, sms, users, verify
 from .agent import make_ctx, run_turn, user_message
 from .agent_data import SAMPLE_PATIENT
 from .worker import KST
@@ -27,6 +27,7 @@ FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"), 
          "/tokens.css": ("tokens.css", "text/css"), "/base.css": ("base.css", "text/css")}
 APPROVAL_TIMEOUT = 600  # 초. 승인 카드에 답이 없으면 거절로 처리
 EVENT_POLL = 2          # 초. 병원 응답·통화 결과를 확인하는 주기
+VERIFY_EVERY = 15       # 초. 뒤에서 병원 하나를 검증하고 쉬는 시간
 EVENT_TRIES = 2         # 실패하면 한 번 더 시도하고 그만둔다
 
 
@@ -153,6 +154,17 @@ class Session:
         self.ctx.pop("_sent_patient", None)
         with self.lock:
             self.events.clear()
+
+
+def verify_loop(s: Session) -> None:
+    """공공데이터 병원을 뒤에서 하나씩 검증한다. 환자가 검색에서 본 병원이 먼저다 (브라우저만 쓰고 AI 는 부르지 않아 무료). VERIFY_BACKGROUND=0 이면 끔."""
+    while True:
+        time.sleep(VERIFY_EVERY)
+        try:
+            if not s.busy and (hid := verify.background(s.ctx["db"], datetime.now(KST))):
+                s.ctx["log"]({"verified": hid})
+        except Exception as e:  # DB·브라우저 오류: 다음 차례에 다시
+            print(f"검증 오류: {e}")
 
 
 def make_handler(s: Session):
@@ -318,6 +330,8 @@ def main() -> None:
     # 인증이 없으므로 내 PC 에서만 열리게 127.0.0.1 에 묶는다
     srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(s))
     threading.Thread(target=s.watch, daemon=True).start()
+    if os.getenv("VERIFY_BACKGROUND") != "0":
+        threading.Thread(target=verify_loop, args=(s,), daemon=True).start()
     print(f"에이전트 테스트 콘솔: http://localhost:{port}  (모델 {s.ctx['model']}, 로그 {s.log_file})")
     try:
         srv.serve_forever()

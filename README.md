@@ -23,6 +23,7 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 | `mvp/prices.py` | 병원 홈페이지의 가격 조사 (이벤트 페이지, 수가표 이미지. 지금은 울쎄라만) |
 | `mvp/details.py` | 병원 상세 정보 조사 (오시는 길, 주차, 의료진, 예약·상담 링크, 통역·마취·결제)와 빈칸 |
 | `mvp/registry.py` | 공공데이터 병원 명단 불러오기 (이상값 정리, 유치기관 명단·전문의 수) |
+| `mvp/verify.py` | 공공데이터를 병원 홈페이지·통화와 대조해 확인·수정하고 기록을 쌓음 (브라우저만 사용, 무료) |
 | `mvp/homepage.py` | 홈페이지가 없는 병원의 공식 홈페이지를 웹에서 찾아 저장 (주소·이름·전화 대조, 병원 직접 운영 사이트인지 재확인) |
 | `mvp/progress.py` | 환자 화면의 진행 로그 (툴과 홈페이지 조사가 지금 하는 일을 한 줄씩, 한국어·영어) |
 | `mvp/users.py` | 회원가입, 회원 정보 |
@@ -148,6 +149,7 @@ python -m mvp.agent      # 터미널에서 에이전트와 대화 (승인은 y/N
 python call.py           # 단독 AI 전화 PoC
 python -m mvp.hours 305           # 그 병원의 영업시간을 웹에서 조사 (유료: 검색 요금 + 토큰)
 python -m mvp.registry data/HIRA_피부과_1477_공식데이터.csv --apply  # 공공데이터 병원 명단 넣기·갱신 (무료. --apply 를 빼면 보기만)
+python -m mvp.verify --next 20     # 공공데이터를 홈페이지와 대조해 확인·수정 (무료). --status 로 진행 상황
 python -m mvp.homepage --missing 20  # 홈페이지가 없는 비파트너 병원을 최대 20곳 찾고, 찾으면 진료시간·상세 정보까지 조사 (유료)
 python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병원을 최대 20곳 조사
 ```

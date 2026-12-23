@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 
-from . import browser, db, hospitals, progress
+from . import browser, db, hospitals, progress, verify
 from .hours import _block, _norm_url, _pages, _plain, _quoted, _view
 from .prices import _Site
 from .schedule import KST, iso
@@ -42,6 +42,7 @@ FIELDS = {
     "payment": ("결제 수단", "해외 카드로 결제할 수 있는지"),
     "deposit": ("예약금·취소 규정", "예약금이 있는지, 취소하면 환불되는지"),
 }
+CHECKS = {"check_address": "address", "check_phone": "phone", "check_specialists": "specialists"}  # 공공데이터와 홈페이지가 달라 병원에 물은 답
 NAMES_EN = {"parking": "parking", "languages": "interpreter or foreign-language consultation", "anesthesia": "anesthesia options",
             "payment": "foreign card payment", "deposit": "deposit and cancellation policy"}
 LINKS = {"link_naver": "네이버 예약", "link_kakao": "카카오톡 상담", "link_whatsapp": "WhatsApp", "link_line": "LINE", "link_wechat": "WeChat",
@@ -299,6 +300,9 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
             log({"detail_research": h["id"], "error": type(e).__name__})
         return
     save(path, h, found, chans, now)
+    doc = next((g for g in found if g["field"] == "doctors"), None)
+    if doc:
+        verify.specialists(path, h, doc["value"], doc["url"], now)
     progress.step("found" if found else "none", topic="details", names=[FIELDS[g["field"]][0] for g in found])
     if log:
         log({"detail_research": h["id"], "found": found, "channels": {k: v[0] for k, v in chans.items()}})
@@ -323,8 +327,11 @@ def view(path: str, h: dict) -> dict:
              for f, (name, _) in FIELDS.items() if f in got]
     links = [{"name": "홈페이지", "url": h["homepage"]}] if h["homepage"] and h.get("home_ok", True) else []
     links += [{"name": name, "url": got[k]["value"]} for k, name in LINKS.items() if k in got]
-    return {"facts": facts, "links": links, "site_languages": got[SITE_LANG]["value"] if SITE_LANG in got else None,
-            "missing": [{"field": f, "name": name, "name_en": NAMES_EN[f], "ask": ask} for f, (name, ask) in FIELDS.items() if ask and f not in got],
+    checks = verify.latest(path, h["id"]).get(h["id"], {})
+    open_ = [{"field": "check_" + f, "name": f"{verify.FIELDS[f]} (공공데이터와 홈페이지가 다름)", "name_en": {"address": "current address", "phone": "main phone number", "specialists": "dermatologists on staff"}[f], "ask": verify.ASK[f]}
+             for f, r in checks.items() if r["status"] == "conflict" and f in verify.ASK]
+    return {"facts": facts, "verified": verify.view(checks), "links": links, "site_languages": got[SITE_LANG]["value"] if SITE_LANG in got else None,
+            "missing": [{"field": f, "name": name, "name_en": NAMES_EN[f], "ask": ask} for f, (name, ask) in FIELDS.items() if ask and f not in got] + open_,
             "public_record": public_record(h),
             "not_checked_here": ([] if h.get("registry") else ["외국인환자 유치기관 등록 여부"]) + ["평점·후기"]}
 

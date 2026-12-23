@@ -39,11 +39,16 @@ TOOLS = {
     "get_visit_guide": ("방문 안내 확인", "Checking the visit guide"),
     "escalate_red_flag": ("응급 안내 확인", "Checking urgent-care guidance"),
 }
-TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료시간", "opening hours"), "prices": ("가격", "prices"), "homepage": ("홈페이지", "the website")}
+TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료시간", "opening hours"), "prices": ("가격", "prices"), "homepage": ("홈페이지", "the website"),
+          "address": ("주소", "the address"), "phone": ("전화번호", "the phone number"), "specialists": ("피부과 전문의", "dermatologists")}
 STEPS = {
     "research": ("병원 홈페이지에서 {topic} 찾기", "Looking for {topic} on the clinic's website"),
     "find_home": ("홈페이지 주소를 몰라 웹에서 찾기", "Searching for the clinic's website"),
     "check_home": ("공공데이터에 적힌 홈페이지가 이 병원 것이 맞는지 확인", "Checking the listed website belongs to this clinic"),
+    "check_confirmed": ("공공데이터 검증: {topic} 맞음", "Verified {topic}"),
+    "check_corrected": ("공공데이터 검증: {topic}이 달라 홈페이지 내용으로 고침: {page}", "Corrected {topic} from the clinic's website: {page}"),
+    "check_conflict": ("공공데이터 검증: {topic}이 홈페이지와 달라 병원에 확인 필요", "{topic} differs from the clinic's website and needs confirming"),
+    "check_not_found": ("공공데이터 검증: {topic} 확인하지 못함", "Could not verify {topic}"),
     "same": ("같은 병원이 맞는지 주소로 확인: {page}", "Checking it is the same clinic: {page}"),
     "home": ("병원 홈페이지 찾음, 다음부터 쓰도록 저장: {page}", "Found and saved the clinic's website: {page}"),
     "no_home": ("공식 홈페이지를 찾지 못함", "Could not find an official website"),

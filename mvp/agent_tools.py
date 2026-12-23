@@ -11,7 +11,7 @@ from contextvars import copy_context
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, details, homepage, hospitals, hours, partner, prices, quotes, sms
+from . import db, details, homepage, hospitals, hours, partner, prices, quotes, sms, verify
 from .agent_data import AREA_ALIASES, AREA_DONGS
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -262,11 +262,17 @@ def search_hospitals(inp, ctx):
     said = {r["hospital_id"] for r in db.rows(ctx["db"], "SELECT hospital_id FROM hospital_facts WHERE field = 'treatments' AND INSTR(value, ?)", proc)} if proc else set()
     found = [h for h in near if not proc or proc in h["procedures"] or h["id"] in said]
     # 파트너 우선 노출은 법무 검토 전이라 이름순으로만 정렬
-    order = lambda hs: sorted(hs, key=lambda h: h["name"])
+    # 정보가 확인된 병원을 먼저 보낸다. 좋은 병원이라는 뜻이 아니라 안내할 내용이 맞는 병원이라는 뜻
+    checks = verify.latest(ctx["db"])
+    ok = lambda h: sum(r["status"] in ("confirmed", "corrected") for r in checks.get(h["id"], {}).values())
+    order = lambda hs: sorted(hs, key=lambda h: (-ok(h) if h["registry"] else 0, h["name"]))
     more = order(h for h in near if h not in found)[:MAX_UNSURE] if proc and len(found) < MAX_FOUND else []
-    out = {"total": len(found), "hospitals": [_summary(h, ctx) for h in order(found)[:MAX_FOUND]]}
+    top = order(found)[:MAX_FOUND]
+    verify.want(ctx["db"], [h["id"] for h in top + more if h["registry"]], _now(ctx))  # 환자가 본 병원부터 뒤에서 검증
+    out = {"total": len(found), "hospitals": [{**_summary(h, ctx), **({"verified": [v["item"] for v in verify.view(checks.get(h["id"], {})) if v["status"] in ("확인됨", "공공데이터가 틀려서 고침")]}
+                                                                    if h["registry"] else {})} for h in top]}
     if len(found) > MAX_FOUND:
-        out["too_many"] = f"{len(found)}곳 중 이름순 {MAX_FOUND}곳만 보냈습니다. 추천이나 순위가 아닙니다. 동네(동 이름)나 피부과 전문의 여부로 좁힐지 사용자에게 물으세요."
+        out["too_many"] = f"{len(found)}곳 중 정보를 확인한 곳부터 {MAX_FOUND}곳만 보냈습니다. 추천이나 순위가 아닙니다. 동네(동 이름)나 피부과 전문의 여부로 좁힐지 사용자에게 물으세요."
     if more:
         out["not_confirmed"] = {"total": len(near) - len(found), "examples": [{k: h[k] for k in ("id", "name", "area")} for h in more],
                                 "note": f"근처 병원이지만 {proc} 을(를) 하는지 확인되지 않은 곳입니다. 한다고 말하지 말고, 원하면 get_hospital_details 로 확인하겠다고 하세요."}
@@ -295,6 +301,8 @@ def get_hospital_details(inp, ctx):
         raise ToolError("파트너 병원의 상세 정보는 get_hospital_profile 로 확인하세요.")
     h = _with_home(h, ctx)
     now, args = _now(ctx), (ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
+    if ctx.get("client"):  # 이미 확인한 홈페이지라도 오래됐으면 공공데이터와 다시 대조 (무료)
+        verify.ensure(ctx["db"], h, now, ctx.get("log"))
     with ThreadPoolExecutor(2) as pool:  # 영업시간과 상세 정보를 함께 조사 (둘 다 필요할 때만, 환자 정보는 넘기지 않음)
         # copy_context: 다른 스레드에서도 진행 로그가 이 대화로 간다
         jobs = [pool.submit(copy_context().run, f, ctx["db"], h, *args) for f in (hours.ensure, details.ensure)]
@@ -315,8 +323,8 @@ def record_hospital_fact(inp, ctx):
     rid = _str(inp, "request_id")
     r = _call_request(ctx, rid)
     field, value, said = _str(inp, "field"), _str(inp, "value")[:600], inp.get("quotes")
-    if field not in details.FIELDS:
-        raise ToolError(f"field 는 {', '.join(details.FIELDS)} 중 하나입니다")
+    if field not in details.FIELDS and field not in details.CHECKS:
+        raise ToolError(f"field 는 {', '.join([*details.FIELDS, *details.CHECKS])} 중 하나입니다")
     if not isinstance(said, list) or not said or not all(isinstance(q, str) and q.strip() for q in said):
         raise ToolError("quotes 에 병원이 말한 문구를 그대로 넣으세요")
     try:
@@ -326,10 +334,17 @@ def record_hospital_fact(inp, ctx):
     if details._extra_numbers(value, " ".join(t + " " + asked for t, asked in spoken)):
         raise ToolError("value 의 숫자가 병원의 말에 없습니다. 병원이 말한 대로만 적으세요")
     by_sms = any(hours.squash(said[0]) in hours.squash(m["content"]) for m in sms.thread(ctx["db"], rid) if m["direction"] == "in")
-    details.put(ctx["db"], r["hospital_id"], field, quotes._clean(value, ctx["patient"]), quotes._clean(" / ".join(said), ctx["patient"]),
-                "sms" if by_sms else "call", _now(ctx))
+    tel = re.sub(r"\D", "", value) if field == "check_phone" else ""
+    if tel and tel[-8:] == re.sub(r"\D", "", str(ctx["patient"].get("phone") or ""))[-8:]:
+        raise ToolError("환자의 전화번호는 병원 번호로 저장할 수 없습니다")
+    # 병원 대표번호는 저장할 내용 자체라 가리지 않는다
+    value, why, src = value if tel else quotes._clean(value, ctx["patient"]), quotes._clean(" / ".join(said), ctx["patient"]), "sms" if by_sms else "call"
+    if field in details.CHECKS:
+        verify.told(ctx["db"], r["hospital_id"], details.CHECKS[field], value, why, src, _now(ctx))
+    else:
+        details.put(ctx["db"], r["hospital_id"], field, value, why, src, _now(ctx))
     left = details.view(ctx["db"], hospitals.get(ctx["db"], r["hospital_id"]))["missing"]
-    return {"request_id": rid, "hospital": r["name"], "saved": details.FIELDS[field][0], "still_missing": [m["name"] for m in left],
+    return {"request_id": rid, "hospital": r["name"], "saved": details.FIELDS[field][0] if field in details.FIELDS else verify.FIELDS[details.CHECKS[field]], "still_missing": [m["name"] for m in left],
             "message": "저장했습니다. 다음 환자에게도 확인일과 함께 안내됩니다."}
 
 
@@ -765,7 +780,7 @@ TOOLS = [
     {"name": "record_hospital_fact",
      "description": "비파트너 병원이 통화나 문자로 답한 병원 정보(주차, 통역, 마취, 결제, 예약금 등)를 저장한다. 다음 환자에게도 쓰이므로 병원이 실제로 한 말만 넣는다. 통화 기록이나 병원 문자에 이런 답이 있으면 사용자에게 알리기 전에 항목마다 한 번씩 호출한다. 가격은 record_price_quote, 진료시간은 record_hospital_hours 를 쓴다.",
      "input_schema": _obj({"request_id": {**S, "description": "C-숫자"},
-                           "field": {"type": "string", "enum": list(details.FIELDS), "description": ", ".join(f"{k}={v[0]}" for k, v in details.FIELDS.items())},
+                           "field": {"type": "string", "enum": [*details.FIELDS, *details.CHECKS], "description": ", ".join([f"{k}={v[0]}" for k, v in details.FIELDS.items()] + [f"{k}={verify.FIELDS[v]} 확인 답" for k, v in details.CHECKS.items()])},
                            "value": {**S, "description": "병원 답을 사실만 짧게 정리한 한국어. 안 된다고 했으면 그것도 적는다 (예: '통역 없음')"},
                            "quotes": {"type": "array", "items": S, "description": "근거가 되는 병원의 말을 그대로 옮긴 문구들"}}, ["request_id", "field", "value", "quotes"])},
     {"name": "show_hospital_map",
