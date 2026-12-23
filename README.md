@@ -22,6 +22,7 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 | `mvp/quotes.py` | 병원이 말한 가격 저장·만료, 시술별 질문표와 완료 판정 (지금은 울쎄라만) |
 | `mvp/prices.py` | 병원 홈페이지의 가격 조사 (이벤트 페이지, 수가표 이미지. 지금은 울쎄라만) |
 | `mvp/details.py` | 병원 상세 정보 조사 (오시는 길, 주차, 의료진, 예약·상담 링크, 통역·마취·결제)와 빈칸 |
+| `mvp/homepage.py` | 홈페이지가 없는 병원의 공식 홈페이지를 웹에서 찾아 저장 (주소·이름·전화 대조, 병원 직접 운영 사이트인지 재확인) |
 | `mvp/progress.py` | 환자 화면의 진행 로그 (툴과 홈페이지 조사가 지금 하는 일을 한 줄씩, 한국어·영어) |
 | `mvp/users.py` | 회원가입, 회원 정보 |
 | `mvp/server.py`, `mvp/worker.py` | AI 전화 발신 작업자, KAT 웹훅 수신 |
@@ -145,6 +146,7 @@ Quick Tunnel 주소는 실행할 때마다 바뀌므로 다시 켜면 웹훅도 
 python -m mvp.agent      # 터미널에서 에이전트와 대화 (승인은 y/N)
 python call.py           # 단독 AI 전화 PoC
 python -m mvp.hours 305           # 그 병원의 영업시간을 웹에서 조사 (유료: 검색 요금 + 토큰)
+python -m mvp.homepage --missing 20  # 홈페이지가 없는 비파트너 병원을 최대 20곳 찾고, 찾으면 진료시간·상세 정보까지 조사 (유료)
 python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병원을 최대 20곳 조사
 ```
 

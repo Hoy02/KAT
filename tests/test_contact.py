@@ -242,6 +242,9 @@ class RealBrowser(unittest.TestCase):
 @needs_mysql
 class Agent(unittest.TestCase):
     def setUp(self):
+        p = mock.patch("mvp.homepage.research", return_value=None)  # 홈페이지 찾기는 test_homepage 에서
+        p.start()
+        self.addCleanup(p.stop)
         self.db, self.now, self.asked, self.logs = fresh(), K(2026, 12, 23, 20, 0), [], []
         self.ctx = {"db": self.db, "today": date(2026, 12, 23), "patient": SAMPLE_PATIENT, "log": self.logs.append, "escalations": [],
                     "approve": lambda h, r: self.asked.append(r) or True, "clock": lambda: self.now, "user_id": member(self.db), "model": "m"}

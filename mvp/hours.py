@@ -339,11 +339,11 @@ def research(client, model: str, h: dict, today, viewer=None) -> list[dict]:
 
 
 def due(h: dict, now: datetime) -> bool:
-    """조사가 필요한가: 모르거나 오래됐고, 최근에 시도하지 않았을 때."""
+    """조사가 필요한가: 모르거나 샘플 값이거나 오래됐고, 최근에 시도하지 않았을 때."""
     hr = h["hours"]
     old = lambda s, d: not s or now - datetime.fromisoformat(s) > d
     stale = hr["known"] and hr["checked_at"] and old(hr["checked_at"], FRESH)
-    return (not hr["known"] or bool(stale)) and old(hr["tried_at"], RETRY)
+    return (not hr["known"] or bool(stale) or hr.get("sample", False)) and old(hr["tried_at"], RETRY)
 
 
 def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, force: bool = False) -> dict:

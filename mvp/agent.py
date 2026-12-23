@@ -38,6 +38,7 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
 - 비파트너 병원이 어떤 곳인지, 의료진·주차·통역·예약 방법을 물으면 get_hospital_details 로 확인합니다. 답은 환자에게 필요한 순서(위치와 가는 길, 진료시간, 의료진, 시술, 예약 방법)로 짧게 정리하고,
   확인하지 못한 것을 따로 밝힌 뒤 병원에 물어볼지 묻습니다. 물어보기로 하면 send_inquiry_sms 로 빈칸을 한 번에 묻고, 답이 오면 record_hospital_fact 로 저장합니다.
   의료진 경력은 뜻을 바꾸지 않고 옮깁니다(연수는 training 이지 fellowship 이 아님). 병원과의 전화·문자는 한국어로 합니다.
+  홈페이지를 모르는 병원도 같은 툴이 웹에서 홈페이지를 찾아 저장한 뒤 조사하므로, 홈페이지가 없다고 포기하지 말고 먼저 부릅니다.
 - 병원 위치·주소·가는 길을 물으면 show_hospital_map 으로 지도를 띄우고 주소를 함께 안내합니다.
 - 비파트너 병원: 가격을 물으면 먼저 get_hospital_profile 의 known_prices(병원이 말했거나 홈페이지에 올린 가격)를 보고, 울쎄라인데 없으면 check_hospital_prices 로 홈페이지에서 찾습니다.
   - 원하는 구성의 가격이 있으면 전화하지 말고 확인일·출처와 함께 답합니다. 홈페이지 가격이면 부가세나 추가 비용은 병원에 확인해야 한다고 말합니다. "확정 가격"이라고 하지 않고, 방문 전에 바뀔 수 있다고 알립니다.
@@ -137,9 +138,9 @@ class _Progress:
 
     def __call__(self, code: str, args: dict) -> None:
         line = progress.line(code, args, self.lang)
-        d, key = json.dumps(line, ensure_ascii=False), line.get("url", "").rstrip("/") or line["text"]
+        d, key = json.dumps(line, ensure_ascii=False), code in ("open", "read") and line["url"].rstrip("/") or line["text"]
         with self.lock:  # 진료시간과 상세 정보를 동시에 조사한다
-            if code == "research" and not self.said:
+            if code in ("research", "find_home") and not self.said:
                 self.said = True
                 self.show("lead", progress.WAIT[0 if self.lang == "ko" else 1])
             if key not in self.sent:

@@ -4,9 +4,10 @@ import json
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from mvp import db, details, sms
-from mvp import progress
+from mvp import homepage, progress
 from mvp.agent import language, run_turn
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
@@ -177,7 +178,8 @@ class Flow(unittest.TestCase):
 
     def test_no_homepage_and_partner(self):
         db.run(self.db, "UPDATE hospitals SET homepage = '' WHERE id = 305")
-        self.assertIn("홈페이지 주소가 등록되어 있지 않아", self.look()["message"])
+        with mock.patch.object(homepage, "research", return_value=None):
+            self.assertIn("공식 홈페이지를 찾지 못해", self.look()["message"])
         self.assertTrue(self.tool("get_hospital_details", hospital_id=301)[1])
 
     def test_card_event(self):

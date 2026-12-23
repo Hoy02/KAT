@@ -2,7 +2,7 @@
 
 돌려주는 dict 는 예전 agent_data.HOSPITALS 와 같은 모양이다 (id, name, partner, area, address, phone, departments,
 lat, lng, hours, procedures, interpreter) + homepage, opted_out(전화), sms_opted_out(문자).
-hours 는 {days: {요일: (시작, 종료, 점심 시작, 점심 끝)}, known, open_holidays, status, source, source_url, checked_at, tried_at}.
+hours 는 {days: {요일: (시작, 종료, 점심 시작, 점심 끝)}, known, open_holidays, status, source, source_url, checked_at, tried_at, sample}. sample 은 확인한 적 없는 샘플 값.
 영업시간 행이 하나도 없으면 known=False (휴무가 아니라 모름).
 """
 
@@ -35,6 +35,7 @@ def load(path: str, hid: int | None = None) -> list[dict]:
                     "departments": r["departments"], "lat": r["lat"], "lng": r["lng"],
                     "homepage": r["homepage"],
                     "hours": {"days": days.get(r["id"], {}), "known": r["id"] in days, "open_holidays": bool(r["open_holidays"]),
+                              "sample": "샘플" in r["source"] and r["id"] in days and not r["checked_at"] and r["partner_status"] != "active",
                               "status": r["hours_status"], "source": r["hours_source"], "source_url": r["source_url"] or "",
                               "checked_at": r["checked_at"], "tried_at": r["tried_at"]},
                     "procedures": procs.get(r["id"], []),

@@ -39,9 +39,13 @@ TOOLS = {
     "get_visit_guide": ("방문 안내 확인", "Checking the visit guide"),
     "escalate_red_flag": ("응급 안내 확인", "Checking urgent-care guidance"),
 }
-TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료시간", "opening hours"), "prices": ("가격", "prices")}
+TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료시간", "opening hours"), "prices": ("가격", "prices"), "homepage": ("홈페이지", "the website")}
 STEPS = {
     "research": ("병원 홈페이지에서 {topic} 찾기", "Looking for {topic} on the clinic's website"),
+    "find_home": ("홈페이지 주소를 몰라 웹에서 찾기", "Searching for the clinic's website"),
+    "same": ("같은 병원이 맞는지 주소로 확인: {page}", "Checking it is the same clinic: {page}"),
+    "home": ("병원 홈페이지 찾음, 다음부터 쓰도록 저장: {page}", "Found and saved the clinic's website: {page}"),
+    "no_home": ("공식 홈페이지를 찾지 못함", "Could not find an official website"),
     "open": ("페이지 열기: {page}", "Opening page: {page}"),
     "read": ("페이지 읽기: {page}", "Reading page: {page}"),
     "web": ("웹 검색: {query}", "Searching the web: {query}"),
@@ -53,8 +57,8 @@ STEPS = {
     "retry": ("확인이 더 필요해 다른 방법으로 이어 갑니다", "Trying another way"),
 }
 HOME = ("홈페이지 첫 화면", "home page")
-WAIT = ("병원 홈페이지를 직접 찾아보고 있어요. 1분쯤 걸릴 수 있으니 잠시만 기다려 주세요.",
-        "I'm looking through the clinic's website now. This can take about a minute, so please hold on.")
+WAIT = ("병원 정보를 웹에서 직접 찾아보고 있어요. 1~2분 걸릴 수 있으니 잠시만 기다려 주세요.",
+        "I'm looking up the clinic on the web now. This can take a minute or two, so please hold on.")
 
 
 @contextmanager

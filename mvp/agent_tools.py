@@ -11,7 +11,7 @@ from contextvars import copy_context
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, details, hospitals, hours, partner, prices, quotes, sms
+from . import db, details, homepage, hospitals, hours, partner, prices, quotes, sms
 from .agent_data import AREA_ALIASES
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -101,8 +101,17 @@ def _hours_source(h: dict) -> str:
     return f" ({'병원에 직접' if hr['source'] == 'hospital' else '웹에서'} {day} 확인{', 출처끼리 달라 겹치는 시간만' if hr['status'] == 'conflict' else ''})"
 
 
+def _with_home(h: dict, ctx: dict) -> dict:
+    """홈페이지를 모르면 웹에서 찾아 저장한다. 그래야 이어지는 조사가 그 홈페이지에서 시작한다 (환자 정보는 넘기지 않음)."""
+    if h["homepage"] or h["partner"]:
+        return h
+    return homepage.ensure(ctx["db"], h, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
+
+
 def _with_hours(h: dict, ctx: dict) -> dict:
     """연락 전에 영업시간을 모르거나 오래됐으면 웹에서 찾아 온다 (환자 정보는 넘기지 않음)."""
+    if hours.due(h, _now(ctx)):
+        h = _with_home(h, ctx)
     return hours.ensure(ctx["db"], h, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
 
 
@@ -169,7 +178,7 @@ def _shots(inp: dict) -> int | None:
 
 def _find_prices(h: dict, proc: str, ctx: dict) -> int:
     """그 병원 홈페이지에서 가격을 찾아 저장 (최근에 찾아봤으면 하지 않음, 환자 정보는 넘기지 않음)."""
-    return prices.ensure(ctx["db"], h, proc, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
+    return prices.ensure(ctx["db"], _with_home(h, ctx), proc, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
 
 
 def _price_known(h: dict, proc: str, shots: int | None, purpose: str, ctx: dict) -> None:
@@ -253,7 +262,7 @@ def get_hospital_profile(inp, ctx):
         known = quotes.known(ctx["db"], h["id"], _now(ctx))
         if not known:
             return {**_summary(h, ctx), "message": "병원이 등록한 정보가 없습니다. 가격·의료진·시간은 place_inquiry_call 로 문의해야 합니다."
-                    + (" 울쎄라 가격을 물었으면 그 전에 check_hospital_prices 로 홈페이지부터 확인하세요." if h["homepage"] else "")}
+                    " 울쎄라 가격을 물었으면 그 전에 check_hospital_prices 로 홈페이지부터 확인하세요."}
         return {**_summary(h, ctx), "known_prices": known,
                 "message": "known_prices 는 병원이 이전 문의에서 말했거나(source 통화·문자) 홈페이지에 올린(source 홈페이지) 가격입니다. 출처를 구분해 말하세요. "
                            "이 구성을 물으면 전화하지 말고 확인일(checked_on)과 함께 답하고, "
@@ -266,6 +275,7 @@ def get_hospital_details(inp, ctx):
     h = _hospital(inp, ctx)
     if h["partner"]:
         raise ToolError("파트너 병원의 상세 정보는 get_hospital_profile 로 확인하세요.")
+    h = _with_home(h, ctx)
     now, args = _now(ctx), (ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
     with ThreadPoolExecutor(2) as pool:  # 영업시간과 상세 정보를 함께 조사 (둘 다 필요할 때만, 환자 정보는 넘기지 않음)
         # copy_context: 다른 스레드에서도 진행 로그가 이 대화로 간다
@@ -278,8 +288,9 @@ def get_hospital_details(inp, ctx):
     return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] or None, **d,
             **({"known_prices": prices} if prices else {}),
             "message": "facts 와 known_prices 에 있는 것만 말하고 확인일을 밝히세요. missing 과 not_checked_here 는 '아직 확인하지 못했다'고 솔직하게 알리고, "
-                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
-                       + ("" if h["homepage"] else " 이 병원은 홈페이지 주소가 등록되어 있지 않아 조사하지 못했습니다.")}
+                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술은 facts 의 treatments 로만 말합니다(검색 결과의 procedures 는 샘플). 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
+                       + ("" if h["homepage"] else " 웹에서도 이 병원의 공식 홈페이지를 찾지 못해 조사하지 못했습니다.")
+                       + (" hours 는 확인한 적 없는 샘플 값이니 진료시간은 '아직 확인하지 못했다'고 말하세요." if h["hours"]["sample"] else "")}
 
 
 def record_hospital_fact(inp, ctx):
