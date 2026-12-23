@@ -37,7 +37,7 @@ def seed(path: str) -> dict:
                      "AS n ON DUPLICATE KEY UPDATE ykiho = n.ykiho, name = n.name, address = n.address, gu = n.gu, dong = n.dong, "
                      "lat = n.lat, lng = n.lng, phone = n.phone, homepage = IF(n.homepage = '', hospitals.homepage, n.homepage), departments = n.departments, "
                      "partner_status = n.partner_status, source_synced_at = n.source_synced_at",
-               hid, r["ykiho"], h["name"], h["address"], r["구"], h["area"].removeprefix(r["구"]).strip(), h["lat"], h["lng"],
+               hid, None, h["name"], h["address"], r["구"], h["area"].removeprefix(r["구"]).strip(), h["lat"], h["lng"],
                h["phone"], r["홈페이지"], h["departments"], "active" if h["partner"] else "none")
 
         hr = h["hours"]

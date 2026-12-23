@@ -34,7 +34,7 @@ GOOD = ("confirmed", "corrected")
 DAY = timedelta(days=1)
 # 단계: 실패한 뒤 다시 해 볼 때까지의 기간
 STEPS = {"site": 30 * DAY, "variants": 30 * DAY, "places": 30 * DAY, "search": 90 * DAY, "ask": 60 * DAY}
-NAMES = {"site": "홈페이지 대조", "variants": "홈페이지 주소를 바꿔 열기", "places": "지도 서비스 대조", "search": "AI 웹 검색", "ask": "병원에 문자로 확인"}
+NAMES = {"scan": "홈페이지에서 시술 이름 모으기", "site": "홈페이지 대조", "variants": "홈페이지 주소를 바꿔 열기", "places": "지도 서비스 대조", "search": "AI 웹 검색", "ask": "병원에 문자로 확인"}
 REPLY_WAIT = 3 * DAY       # 답장을 기다리는 기간
 MIGRATION = Path(__file__).resolve().parent.parent / "docs" / "migrations" / "2026-12-23_resolve_steps.sql"
 YES = re.compile(r"^\W*(네|넵|넹|예|맞|ㅇㅇ|ㅇㅋ|옙|그렇습니다|동일|둘\s*다\s*맞|모두\s*맞|다\s*맞)")
@@ -74,8 +74,8 @@ def _seen(path: str) -> dict[int, int]:
 def plan(h: dict, checks: dict, steps: dict, now: datetime, ai: int, seen: bool = False) -> tuple[str, str]:
     """(다음 단계, 상태). 상태: ready 지금 할 수 있음, done 끝남, key/budget/approval/reply/review/phone/later 기다리는 것."""
     need = left(checks)
-    if not need:
-        return "", "done"
+    if not need:  # 다 확인했으면 홈페이지에서 시술 이름까지 모으고 닫는다
+        return ("scan", "ready") if h["home_ok"] and h["mentioned"] is None and "scan" not in steps else ("", "done")
     ask = steps.get("ask")
     if ask and ask["result"] == "draft":
         return "ask", "approval"
@@ -175,7 +175,7 @@ def do_ask(path, h, now, viewer, client, model):
     return None  # 기록을 직접 남겼다
 
 
-DO = {"site": do_site, "variants": do_variants, "places": do_places, "search": do_search, "ask": do_ask}
+DO = {"scan": do_site, "site": do_site, "variants": do_variants, "places": do_places, "search": do_search, "ask": do_ask}
 
 
 def advance(path: str, h: dict, now: datetime, viewer=None, client=None, model: str = "") -> tuple[str, str]:
@@ -205,7 +205,7 @@ def todo(path: str, now: datetime, limit: int, ai: int = 0) -> list[dict]:
             continue
         step, state = plan(h, checks.get(h["id"], {}), steps.get(h["id"], {}), now, ai, h["id"] in seen)
         if state == "ready":
-            out.append((step == "ask" and h["id"] not in seen, -seen.get(h["id"], 0), -len(checks.get(h["id"], {})), h["id"], h))
+            out.append((step in ("ask", "scan") and h["id"] not in seen, -seen.get(h["id"], 0), -len(checks.get(h["id"], {})), h["id"], h))
     return [x[-1] for x in sorted(out, key=lambda x: x[:4])[:limit]]
 
 

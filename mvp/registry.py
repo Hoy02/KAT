@@ -4,7 +4,7 @@
   - 이상한 전화번호·홈페이지는 고치거나 버리고, 원문과 이유를 남긴다
   - 홈페이지는 그 병원 것이 맞는지 주소로 확인하기 전에는 조사에 쓰지 않는다 (homepage.ensure)
   - 병원이 말했거나 홈페이지에서 확인한 정보를 덮어쓰지 않는다
-  - 이름을 가린 샘플 병원의 이름·전화·파트너 정보는 건드리지 않는다 (가짜 정보가 실제 병원에 붙지 않게)
+  - 시험용 샘플 병원(A피부과 …)과 실제 병원은 따로 둔다. 샘플의 가짜 정보가 실제 병원에 붙지 않게
 
 실행: python -m mvp.registry data/파일.csv            무엇이 바뀌는지만 보기
       python -m mvp.registry data/파일.csv --apply    넣기 (다시 실행하면 새 파일 내용으로 갱신)
@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
-from . import db
+from . import db, hospitals
 
 SOURCE = "공공데이터"
 MIGRATION = Path(__file__).resolve().parent.parent / "docs" / "migrations" / "2026-12-23_hospital_registry.sql"
@@ -112,12 +112,11 @@ def create_table(path: str) -> None:
             db.run(path, s)
 
 
-def same_place(path: str, rows: list[dict]) -> list[dict]:
-    """고유번호(ykiho)가 다르게 적혀 있어도 이미 있는 샘플·직접 등록 병원과 주소가 똑같으면 그 병원으로 본다. 같은 병원이 두 번 들어가지 않게."""
-    keys = {r["ykiho"] for r in rows}
-    spot = {re.sub(r"\s", "", h["address"]): h["ykiho"] for h in db.rows(path, "SELECT ykiho, address FROM hospitals WHERE source <> ? AND ykiho IS NOT NULL AND address <> ''", SOURCE)
-            if h["ykiho"] not in keys}
-    return [{**r, "ykiho": spot.get(re.sub(r"\s", "", r["address"]), r["ykiho"])} for r in rows]
+def release_samples(path: str) -> None:
+    """시험용 샘플이 실제 병원의 고유번호를 잡고 있으면 놓게 한다. 그래야 진짜 병원이 자기 이름으로 들어간다. 샘플과 그 기록은 지우지 않는다."""
+    marks = ", ".join("?" * len(hospitals.DEMO))
+    db.batch(path, [(f"DELETE g FROM hospital_registry g JOIN hospitals h ON h.id = g.hospital_id WHERE h.source IN ({marks})", *hospitals.DEMO),
+                    (f"UPDATE hospitals SET ykiho = NULL WHERE source IN ({marks})", *hospitals.DEMO)])
 
 
 def apply(path: str, rows: list[dict], as_of: date) -> None:
@@ -126,7 +125,7 @@ def apply(path: str, rows: list[dict], as_of: date) -> None:
     verify.setup(path)
     from . import resolve
     resolve.setup(path)
-    rows = same_place(path, rows)
+    release_samples(path)
     stmts = []
     for r in rows:
         stmts.append((_HOSPITAL, *(r[k] for k in ("ykiho", "name", "address", "gu", "dong", "lat", "lng", "phone", "homepage", "departments"))))
@@ -151,11 +150,11 @@ def main(argv: list[str]) -> None:
     if not argv:
         sys.exit(__doc__)
     as_of = date.fromtimestamp(Path(argv[0]).stat().st_mtime)
-    rows = same_place(path, read(argv[0], date.today()))
-    have = {r["ykiho"]: r for r in db.rows(path, "SELECT ykiho, name, source FROM hospitals WHERE ykiho IS NOT NULL")}
+    rows = read(argv[0], date.today())
+    have = {r["ykiho"]: r for r in db.rows(path, "SELECT ykiho, name, source FROM hospitals WHERE ykiho IS NOT NULL") if r["source"] not in hospitals.DEMO}
     kept = [r for r in rows if r["ykiho"] in have and have[r["ykiho"]]["source"] != SOURCE]
     print(f"명단 {len(rows)}곳 (파일 날짜 {as_of}): 새로 넣음 {sum(r['ykiho'] not in have for r in rows)}, 갱신 {sum(r['ykiho'] in have for r in rows) - len(kept)}, "
-          f"샘플이라 그대로 둠 {len(kept)} ({', '.join(have[r['ykiho']]['name'] for r in kept)})")
+          f"직접 등록한 병원이라 그대로 둠 {len(kept)} ({', '.join(have[r['ykiho']]['name'] for r in kept)})")
     for k, n in Counter(x for r in rows for x in r["issues"].split(", ") if x).most_common():
         print(f"  {k}: {n}곳")
     print(f"  전화 있음 {sum(bool(r['phone']) for r in rows)}, 홈페이지 있음 {sum(bool(r['homepage']) for r in rows)}, 피부과 전문의 있음 {sum(bool(r['derm']) for r in rows)}")

@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -252,15 +253,18 @@ def list_my_bookings(inp, ctx):
 def search_hospitals(inp, ctx):
     area, proc, lang = _str(inp, "area", False), _str(inp, "procedure", False), _str(inp, "language", False)
     name, spec = (_str(inp, "name", False) or "").replace(" ", ""), inp.get("dermatologist") is True
+    show = os.getenv("SHOW_SAMPLES") == "1"
     pool = [h for h in (_merged(h, ctx) for h in hospitals.load(ctx["db"]))
-             if (not name or name in h["name"].replace(" ", "")) and (not lang or lang in h["interpreter"])
+             if (show or not h["demo"] or name and name == h["name"].replace(" ", "")) and (not name or name in h["name"].replace(" ", "")) and (not lang or lang in h["interpreter"])
              and (not spec or (h["registry"] or {}).get("derm_specialists") or not h["registry"] and "피부과 전문의" in str(h.get("profile")))]
     spots = AREA_DONGS.get(re.sub(r"(역|동|거리)$", "", area) if area and area not in AREA_DONGS else area, (area,)) if area else ("",)
     near = [h for h in pool if any(s in h["area"] for s in spots)] or [h for h in pool if area in h["address"]]
     if area and not near:  # 동네 이름이 주소에 없으면 구 전체로 넓힌다
         near = [h for h in pool if AREA_ALIASES.get(area, "\0") in h["area"]]
     said = {r["hospital_id"] for r in db.rows(ctx["db"], "SELECT hospital_id FROM hospital_facts WHERE field = 'treatments' AND INSTR(value, ?)", proc)} if proc else set()
-    found = [h for h in near if not proc or proc in h["procedures"] or h["id"] in said]
+    key = next((k for k, pat in verify.TREATS.items() if proc and re.search(pat, proc, re.I)), proc)
+    has = lambda h: proc in h["procedures"] or h["id"] in said or key in (h["mentioned"] or [])
+    found = [h for h in near if not proc or has(h)]
     # 파트너 우선 노출은 법무 검토 전이라 이름순으로만 정렬
     # 정보가 확인된 병원을 먼저 보낸다. 좋은 병원이라는 뜻이 아니라 안내할 내용이 맞는 병원이라는 뜻
     checks = verify.latest(ctx["db"])
@@ -270,7 +274,8 @@ def search_hospitals(inp, ctx):
     top = order(found)[:MAX_FOUND]
     verify.want(ctx["db"], [h["id"] for h in top + more if h["registry"]], _now(ctx))  # 환자가 본 병원부터 뒤에서 검증
     out = {"total": len(found), "hospitals": [{**_summary(h, ctx), **({"verified": [v["item"] for v in verify.view(checks.get(h["id"], {})) if v["status"] in ("확인됨", "공공데이터가 틀려서 고침")]}
-                                                                    if h["registry"] else {})} for h in top]}
+                                                                    if h["registry"] else {}),
+                                                  **({"procedures": h["mentioned"], "procedures_note": "홈페이지에 이름이 나오는 시술. 지금 받을 수 있는지와 가격은 확인 전"} if h["mentioned"] and not h["procedures"] else {})} for h in top]}
     if len(found) > MAX_FOUND:
         out["too_many"] = f"{len(found)}곳 중 정보를 확인한 곳부터 {MAX_FOUND}곳만 보냈습니다. 추천이나 순위가 아닙니다. 동네(동 이름)나 피부과 전문의 여부로 좁힐지 사용자에게 물으세요."
     if more:
@@ -314,7 +319,7 @@ def get_hospital_details(inp, ctx):
     return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] if h["home_ok"] else None, **d,
             **({"known_prices": prices} if prices else {}),
             "message": "facts 와 known_prices 에 있는 것만 말하고 확인일을 밝히세요. missing 과 not_checked_here 는 '아직 확인하지 못했다'고 솔직하게 알리고, "
-                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술은 facts 의 treatments 로만 말합니다(검색 결과의 procedures 는 샘플). 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
+                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술은 facts 의 treatments 로만 말합니다(검색 결과의 procedures 는 홈페이지에 이름이 나온 것). 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
                        + ("" if h["homepage"] else " 웹에서도 이 병원의 공식 홈페이지를 찾지 못해 조사하지 못했습니다.")
                        + (" hours 는 확인한 적 없는 샘플 값이니 진료시간은 '아직 확인하지 못했다'고 말하세요." if h["hours"]["sample"] else "")}
 

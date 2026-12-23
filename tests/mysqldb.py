@@ -17,6 +17,7 @@ SCHEMA = "ai-call_test"
 PATH = "mysql:" + SCHEMA
 # 테스트 전용 암호화 키 (실행마다 새로). .env 의 운영 키는 쓰지 않는다
 os.environ["MVP_DATA_KEY"] = __import__("base64").b64encode(os.urandom(32)).decode()
+os.environ.setdefault("SHOW_SAMPLES", "1")  # 테스트는 샘플 병원으로 한다
 PASSWORD = "test-password-1"
 needs_mysql = unittest.skipUnless(os.getenv("MYSQL_USER"), ".env 에 MYSQL_* 없음")
 _created = False

@@ -1,6 +1,7 @@
 """공공데이터 병원 명단. 실제 웹·Claude API 는 쓰지 않는다."""
 
 import json
+import os
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -61,22 +62,31 @@ class Flow(unittest.TestCase):
         return db.one(self.db, "SELECT id FROM hospitals WHERE ykiho = ?", key)["id"]
 
     def test_apply_twice_and_keep_samples(self):
-        sample = db.one(self.db, "SELECT ykiho, name, phone FROM hospitals WHERE id = 304")
-        partner = db.one(self.db, "SELECT ykiho FROM hospitals WHERE id = 301")["ykiho"]
-        self.put(row("k1", "가나의원"), row(sample["ykiho"], "진짜이름피부과의원", tel="02-999-8888"), row(partner, "진짜파트너의원"))
+        db.run(self.db, "UPDATE hospitals SET ykiho = 's4' WHERE id = 304")  # 예전에 넣은 샘플은 실제 병원의 고유번호를 갖고 있다
+        sample = db.one(self.db, "SELECT name, phone, address FROM hospitals WHERE id = 304")
+        self.put(row("k1", "가나의원"), row("s4", "진짜이름피부과의원", tel="02-999-8888"))
         self.put(row("k1", "가나다의원"))
         self.assertEqual(hospitals.get(self.db, self.id("k1"))["name"], "가나다의원", "새 파일로 갱신")
-        self.assertEqual(db.one(self.db, "SELECT ykiho, name, phone FROM hospitals WHERE id = 304"), sample, "가린 샘플은 그대로")
-        self.assertIsNotNone(hospitals.get(self.db, 304)["registry"])
-        self.assertIsNone(hospitals.get(self.db, 301)["registry"], "가짜 파트너 정보에 실제 명단을 붙이지 않는다")
-        self.assertEqual(db.one(self.db, "SELECT COUNT(*) AS n FROM hospitals")["n"], 11)
-        self.assertEqual(registry.undo(self.db), 1)
+        self.assertEqual(db.one(self.db, "SELECT name, phone, address FROM hospitals WHERE id = 304"), sample, "샘플은 그대로")
+        self.assertIsNone(hospitals.get(self.db, 304)["registry"], "가짜 병원에 실제 명단을 붙이지 않는다")
+        self.assertEqual(hospitals.get(self.db, self.id("s4"))["name"], "진짜이름피부과의원", "진짜 병원은 자기 이름으로 들어간다")
+        self.assertEqual(registry.undo(self.db), 2)
 
-    def test_same_address_is_same_hospital(self):
-        a = db.one(self.db, "SELECT address FROM hospitals WHERE id = 305")["address"]
-        self.put(row("다른번호", "진짜이름피부과의원", addr=a))
-        self.assertEqual(db.one(self.db, "SELECT COUNT(*) AS n FROM hospitals")["n"], 10, "고유번호가 달라도 주소가 같으면 새로 넣지 않는다")
-        self.assertIsNotNone(hospitals.get(self.db, 305)["registry"])
+    def test_samples_are_hidden_from_patients(self):
+        self.put(row("k1", "가나의원"))
+        with mock.patch.dict(os.environ, {"SHOW_SAMPLES": ""}):
+            self.assertEqual([h["name"] for h in self.tool("search_hospitals", area="신사동")[0]["hospitals"]], ["가나의원"])
+            self.assertEqual(self.tool("search_hospitals", name="E피부과")[0]["total"], 1, "시험할 때는 이름을 정확히 말하면 된다")
+            self.assertEqual(self.tool("search_hospitals", name="피부과")[0]["total"], 0)
+
+    def test_treatments_seen_on_homepage(self):
+        self.put(row("k1", "가나의원"), row("k2", "다라의원"))
+        db.run(self.db, "INSERT INTO hospital_facts (hospital_id, field, value, evidence, source, checked_at) VALUES (?, '_treats', '울쎄라, 레이저 토닝', '', 'web', UTC_TIMESTAMP())", self.id("k1"))
+        with mock.patch.dict(os.environ, {"SHOW_SAMPLES": ""}):
+            r = self.tool("search_hospitals", area="신사동", procedure="울쎄라 프라임")[0]
+            self.assertEqual([h["name"] for h in r["hospitals"]], ["가나의원"])
+            self.assertIn("확인 전", r["hospitals"][0]["procedures_note"])
+            self.assertEqual([h["name"] for h in r["not_confirmed"]["examples"]], ["다라의원"])
 
     def test_area_nicknames(self):
         self.put(row("k1", "가의원", "서울특별시 마포구 양화로 1, 2층 (서교동)", gu="마포구"), row("k2", "나의원홍대점", "서울특별시 마포구 월드컵로 1, 홍대빌딩 2층 (망원동)", gu="마포구"),

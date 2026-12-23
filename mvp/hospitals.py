@@ -10,6 +10,8 @@ import json
 
 from . import db
 
+DEMO = ("HIRA 샘플", "테스트 추가")  # 시험용 가짜 병원의 source. 환자 검색에는 나오지 않는다 (SHOW_SAMPLES=1 이거나 이름을 정확히 말할 때만)
+
 _OPTOUT = ("EXISTS (SELECT 1 FROM contact_optouts o WHERE o.hospital_id = h.id AND o.revoked_at IS NULL "
            "AND o.channel IN ('{}', 'all'))")
 
@@ -19,6 +21,7 @@ def load(path: str, hid: int | None = None) -> list[dict]:
     rows = db.rows(path, f"SELECT h.*, i.status AS hours_status, i.source AS hours_source, i.source_url, i.open_holidays, i.checked_at, i.tried_at, "
                          f"ps.interpreter_langs, g.as_of, g.opened_on, g.doctors AS doctor_count, g.derm_specialists, g.specialists, g.inbound_listed, "
                          "(SELECT f.value FROM hospital_facts f WHERE f.hospital_id = h.id AND f.field = '_home') AS home_seen, "
+                         "(SELECT f.value FROM hospital_facts f WHERE f.hospital_id = h.id AND f.field = '_treats') AS treats, "
                          f"{_OPTOUT.format('call')} AS opted_out, {_OPTOUT.format('sms')} AS sms_opted_out "
                          "FROM hospitals h LEFT JOIN hospital_hours_info i ON i.hospital_id = h.id "
                          "LEFT JOIN hospital_registry g ON g.hospital_id = h.id "
@@ -36,7 +39,7 @@ def load(path: str, hid: int | None = None) -> list[dict]:
         out.append({"id": r["id"], "name": r["name"], "partner": r["partner_status"] == "active",
                     "area": f"{r['gu']} {r['dong']}".strip(), "address": r["address"], "phone": r["phone"],
                     "departments": r["departments"], "lat": r["lat"], "lng": r["lng"],
-                    "homepage": r["homepage"], "source": r["source"],
+                    "homepage": r["homepage"], "source": r["source"], "demo": r["source"] in DEMO,
                     # 공공데이터에서 온 홈페이지는 그 병원 것이 맞는지 확인하기 전까지 False
                     "home_ok": bool(r["homepage"]) and (r["source"] != "공공데이터" or r["home_seen"] == r["homepage"]),
                     "registry": {"as_of": str(r["as_of"]), "opened_on": str(r["opened_on"]) if r["opened_on"] else None, "doctors": r["doctor_count"],
@@ -45,6 +48,7 @@ def load(path: str, hid: int | None = None) -> list[dict]:
                               "sample": "샘플" in r["source"] and r["id"] in days and not r["checked_at"] and r["partner_status"] != "active",
                               "status": r["hours_status"], "source": r["hours_source"], "source_url": r["source_url"] or "",
                               "checked_at": r["checked_at"], "tried_at": r["tried_at"]},
+                    "mentioned": None if r["treats"] is None else [x for x in r["treats"].split(", ") if x],  # 홈페이지에 이름이 나오는 시술. None 이면 아직 안 봄
                     "procedures": procs.get(r["id"], []),
                     "interpreter": json.loads(r["interpreter_langs"]) if r["interpreter_langs"] else [],
                     "opted_out": bool(r["opted_out"]), "sms_opted_out": bool(r["sms_opted_out"])})

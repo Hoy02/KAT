@@ -68,6 +68,7 @@ class Flow(unittest.TestCase):
         self.go()
         self.assertEqual(verify.latest(self.db, self.hid)[self.hid]["phone"]["status"], "confirmed")
         self.assertEqual(db.one(self.db, "SELECT COUNT(*) AS n FROM hospital_checks WHERE field = 'phone'")["n"], 2, "기록은 쌓인다")
+        self.assertEqual(verify.treatments("울쎄라 · Thermage FLX · 피코토닝"), ["울쎄라", "써마지", "레이저 토닝", "피코 레이저"])
         self.assertIn("전화번호", self.tool("search_hospitals", name="가나피부과의원")["hospitals"][0]["verified"])
 
     def test_new_file_does_not_undo_correction(self):
