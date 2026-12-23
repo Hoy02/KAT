@@ -172,6 +172,7 @@ function render(ev) {
     case "call": addLabel(ev.text); break;
     case "result": closeLabel(ev.text, false); break;
     case "error": closeLabel(ev.text, true); break;
+    case "quote":
     case "info": add(esc(ev.text), "note"); break;
     case "event": add(`시스템 알림: ${esc(ev.text)}`, "note note--push"); break;
     case "fail": add(esc(ev.text), "fail"); break;

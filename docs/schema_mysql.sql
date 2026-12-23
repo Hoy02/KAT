@@ -1,11 +1,11 @@
--- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 26개.
+-- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 27개.
 -- 시각은 모두 UTC DATETIME 으로 저장한다: 접속 직후 SET time_zone = '+00:00'.
 -- 민감 컬럼(VARBINARY)은 앱에서 암호화한 값을 넣는다. 평문을 넣지 않는다.
 
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
-DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, call_requests,
+DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
   hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
@@ -298,6 +298,7 @@ CREATE TABLE call_requests (
   next_at       DATETIME NULL,
   approved_at   DATETIME NULL,                      -- 사용자가 통화(통화료·대리 문의)를 승인한 시각
   outcome       JSON NULL,
+  quote_state   JSON NULL,                          -- 가격 확인 진행: {ids, heard, asked} (quotes.py)
   note          VARCHAR(500) NULL,
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY ix_cr_queue (status, next_at),
@@ -306,6 +307,30 @@ CREATE TABLE call_requests (
   CONSTRAINT fk_cr_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id),
   CONSTRAINT fk_cr_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='비파트너 AI 전화 요청 (MVP requests)';
+
+CREATE TABLE price_quotes (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id     BIGINT UNSIGNED NOT NULL,
+  procedure_id    BIGINT UNSIGNED NOT NULL,
+  shots           INT UNSIGNED NULL,                -- NULL: 확인 안 됨
+  variant         VARCHAR(40) NOT NULL DEFAULT '',  -- 기종 (예: 울쎄라 프라임)
+  amount_min      INT UNSIGNED NOT NULL,            -- 원. 병원이 말한 금액 그대로 (부가세를 더하지 않음)
+  amount_max      INT UNSIGNED NULL,                -- 범위로 말했을 때만
+  vat             ENUM('included','excluded') NULL, -- NULL: 확인 안 됨
+  extra_cost      VARCHAR(200) NULL,                -- 추가 비용에 대한 병원 답. NULL: 확인 안 됨
+  evidence        VARCHAR(1000) NOT NULL,           -- 병원이 한 말 (환자 이름·연락처는 지움)
+  source          ENUM('call','sms') NOT NULL,
+  call_request_id BIGINT UNSIGNED NULL,             -- 처음 알게 된 문의
+  valid_until     DATE NULL,                        -- 병원이 직접 말한 기한. NULL: 말하지 않음
+  checked_at      DATETIME NOT NULL,                -- 금액을 들은 시각
+  expires_at      DATETIME NOT NULL,                -- 우리가 정한 재확인 시각 (병원이 약속한 기한이 아님). 지나면 쓰지 않음
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_quote_lookup (hospital_id, procedure_id, checked_at),
+  CHECK (amount_max IS NULL OR amount_max > amount_min),
+  CONSTRAINT fk_quote_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE,
+  CONSTRAINT fk_quote_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id),
+  CONSTRAINT fk_quote_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원이 통화·문자로 말한 가격. 다른 환자에게도 쓰인다';
 
 CREATE TABLE calls (
   id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

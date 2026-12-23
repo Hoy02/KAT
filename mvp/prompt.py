@@ -7,6 +7,7 @@ call.py PoC 의 지시문 구조와 정보 3단계 규칙(말해도 됨 / 물을
 import re
 from datetime import date
 
+from .quotes import ITEMS
 from .speech import email_words, phone_words, slot_words
 
 # 병원이 물어도 말하지 않는 정보 (민감정보·결제)
@@ -77,12 +78,21 @@ def validate(data: dict, today: date) -> dict:
     }
 
 
+def _price_items(req: dict) -> list[str]:
+    """가격 질문. 질문표가 있는 시술은 아직 모르는 항목만 하나씩, 없으면 가격만."""
+    ask = req.get("ask")
+    if ask is None:
+        return [f"{req['procedure']} 가격 (대략적인 범위라도)"]
+    what = f"{req['procedure']} {req['shots']}샷" if req.get("shots") else req["procedure"]
+    return [f"{what} 총 가격 (대략적인 범위라도)" if i == "amount" else ITEMS[i][1] for i in ask]
+
+
 def build(req: dict, hospital_name: str) -> tuple[str, str]:
     """(지시문, 첫 마디)"""
     p, slots = req["patient"], [slot_words(s) for s in req["slots"]]
     goal = f"{slots[0]}에 {req['procedure']} {req['purpose']}이 가능한지 확인하고, 가능하면 예약한다."
     checklist = ["예약 가능한 정확한 시각 (\"몇 시\"까지. \"세 시에서 네 시 사이\" 같은 범위로 끝내지 않는다)",
-                 f"{req['procedure']} 가격 (대략적인 범위라도)"]
+                 *_price_items(req)]
     if req["need_interpreter"]:
         checklist.append("영어 통역 또는 영어 가능한 상담사가 있는지")
 

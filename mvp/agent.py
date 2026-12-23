@@ -15,13 +15,15 @@ from pathlib import Path
 import anthropic
 from dotenv import load_dotenv
 
+from . import quotes
 from .agent_data import SAMPLE_PATIENT
-from .agent_tools import TOOLS, execute
+from .agent_tools import TOOLS, execute, unfinished
 from .worker import KST
 
 DEFAULT_MODEL = "claude-opus-5-5"  # .env 의 AGENT_MODEL 로 바꿈 (예: claude-haiku-5-5)
 # 서버 측 fallback(거절 시 다른 모델로 이어서 처리)을 지원하는 모델. Haiku 는 지원하지 않아 옵션을 빼고 보냄
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+MAX_CHECKS = 2  # 한 턴에서 "아직 끝나지 않았다"고 돌려보내는 횟수
 MAX_STEPS = 12  # 한 사용자 메시지에 대한 툴 호출 반복 상한
 
 SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인 환자를 돕는 AI 컨시어지입니다.
@@ -32,7 +34,11 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
 - 지식 우선순위: 병원이 등록한 정보(get_hospital_profile) > 일반 시술 정보(get_procedure_card).
 - 파트너 병원: get_hospital_profile → get_slots → request_booking. 이미 등록된 정보로 답할 수 있으면 전화하지 않습니다.
 - 병원 위치·주소·가는 길을 물으면 show_hospital_map 으로 지도를 띄우고 주소를 함께 안내합니다.
-- 비파트너 병원: 등록 정보가 없으므로 사용자에게 희망 시간 1~3개를 받아 place_inquiry_call 로 문의합니다.
+- 비파트너 병원: 가격을 물으면 먼저 get_hospital_profile 의 known_prices(이전 문의에서 병원이 말한 가격)를 봅니다.
+  - 원하는 구성의 가격이 있으면 전화하지 말고 확인일과 함께 답합니다. "확정 가격"이라고 하지 않고, 방문 전에 바뀔 수 있다고 알립니다.
+  - 없거나 빈칸이 있거나 예약을 원하면 희망 시간 1~3개를 받아 place_inquiry_call 로 문의합니다.
+- 울쎄라 가격은 총액, 샷 수, 부가세, 추가 비용이 모두 확인돼야 끝난 것입니다. 병원이 가격을 말하면 record_price_quote 로 저장하고,
+  빈칸이 남으면 send_hospital_message 로 그것만 한 번 더 묻습니다. 그래도 답이 없으면 지어내지 말고 "확인하지 못했다"고 알립니다.
 - 전화 시점은 상황을 보고 스스로 판단합니다. 병원 정보의 hours 와 call_window(now, open_now, next_open), 첫 희망 시간까지 남은 시간을 봅니다.
   - 급함 (첫 희망 시간이 다음 영업일 안): 놓치면 안 되므로 가장 빨리 겁니다. 영업 중이면 지금, 아니면 다음 영업 시작 5~10분 뒤.
   - 보통 (2~3 영업일 뒤): 영업 중이고 한가한 때면 지금, 아니면 아침 붐빔이 지난 영업 시작 30분~1시간 뒤.
@@ -47,6 +53,8 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
     예) "희망 날짜까지 여유가 있어서, E피부과 데스크가 덜 바쁜 내일 오후 2시 30분에 전화하도록 예약해 둘게요."
 - 예약·변경·취소·전화처럼 되돌리기 어렵거나 비용이 드는 툴은 사용자가 원한다고 확인한 뒤 호출합니다.
 - 툴이 오류를 돌려주면 그 내용을 보고 필요한 정보를 사용자에게 묻거나 다른 툴로 바꿉니다.
+
+- "[완료 확인]"으로 시작하는 메시지는 환자가 아니라 시스템이 남은 일을 알리는 것입니다. 환자는 직전 답을 이미 봤으므로 같은 말을 되풀이하지 말고, 남은 일을 한 뒤 새로 알릴 것만 짧게 말합니다.
 
 시스템 이벤트 (먼저 말 걸기)
 - "[시스템 이벤트]"로 시작하는 메시지는 환자가 아니라 예약 시스템이 보낸 알림입니다. 환자는 이 문구를 보지 못합니다.
@@ -66,7 +74,7 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
   - AI 전화 실패(받지 않음·통화 중): 다른 시간대로 다시 걸지 시각과 이유를 붙여 제안합니다.
   - 문자로 전환(call_to_sms): 전화가 닿지 않아 승인받은 문자로 문의했다고 알리고, 예약 발송이면 보낼 시각(한국 시간)을 말합니다.
   - 예약 문자 발송 실패(sms_not_sent): 보내지 못했다고 알리고 다른 방법을 제안합니다. 병원이 거부한 경우에는 다시 연락하지 않습니다.
-  - AI 전화 결과: get_request_status 로 통화 내용을 확인하고, record_call_outcome 으로 결과(확정 여부·일시·가격·통역)를 기록한 뒤 요약하고 다음 단계를 제안합니다.
+  - AI 전화 결과: get_request_status 로 통화 내용을 확인하고, record_call_outcome 으로 결과(확정 여부·일시·가격·통역)를, 울쎄라 가격이 나왔으면 record_price_quote 로 가격을 기록한 뒤 요약하고 다음 단계를 제안합니다.
     병원이 분명히 확정하지 않았거나 정확한 시각이 없으면 확정이라고 말하지 않습니다.
 - 비파트너 병원 문의는 전화(place_inquiry_call)와 문자(send_inquiry_sms) 중 고릅니다.
   - 문자: 급하지 않을 때, 영업시간 밖일 때, 가격·가능 여부처럼 간단한 질문, 사용자가 문자를 원할 때. 전화보다 싸지만 답이 늦거나 안 올 수 있습니다.
@@ -110,6 +118,8 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
     system = SYSTEM  # 고정: 바뀌면 이전 턴의 thinking 블록이 무효가 되어 400 오류가 난다. 바뀌는 값은 user_message 로
     model = ctx.get("model") or DEFAULT_MODEL
     fallback = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in FALLBACK_MODELS else {}
+    ctx.pop("touched", None)
+    checks = 0
     for _ in range(MAX_STEPS):
         resp = client.beta.messages.create(
             model=model,
@@ -137,7 +147,14 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             show("info", "응답이 길이 제한에 걸려 잘렸습니다. 툴은 실행하지 않았습니다.")
             return
         if resp.stop_reason != "tool_use":
-            return
+            more = unfinished(ctx) if resp.stop_reason == "end_turn" and checks < MAX_CHECKS else None
+            if not more:
+                return
+            checks += 1  # 답이 덜 찼는데 끝내려 함: 남은 일을 알려 이어서 하게 한다
+            show("info", "가격 확인을 이어서 합니다.")
+            ctx["log"]({"unfinished": more})
+            messages.append({"role": "user", "content": f"[완료 확인] {more}"})
+            continue
         results = []
         for b in resp.content:
             if b.type != "tool_use":
@@ -145,6 +162,8 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             show("call", f"{b.name} {json.dumps(b.input, ensure_ascii=False)}")
             out, is_err = execute(b.name, b.input, ctx)
             show("error" if is_err else "result", out)
+            if b.name == "record_price_quote" and not is_err:
+                show("quote", quotes.progress(json.loads(out)))
             ctx["log"]({"tool": b.name, "input": b.input, "output": json.loads(out), "is_error": is_err})
             results.append({"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": is_err})
         messages.append({"role": "user", "content": results})  # 병렬 호출 결과는 한 메시지로
@@ -152,8 +171,8 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
 
 
 # ---------------------------------------------------------------------------- CLI
-COLOR = {"think": "\033[90m", "call": "\033[36m", "result": "\033[32m", "error": "\033[31m", "info": "\033[33m", "text": ""}
-LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ 결과", "error": "   ↳ 오류", "info": "ℹ️ ", "text": "🤖"}
+COLOR = {"think": "\033[90m", "call": "\033[36m", "result": "\033[32m", "error": "\033[31m", "info": "\033[33m", "quote": "\033[33m", "text": ""}
+LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ 결과", "error": "   ↳ 오류", "info": "ℹ️ ", "quote": "💰", "text": "🤖"}
 
 
 def show(kind: str, s: str) -> None:
