@@ -7,7 +7,7 @@ SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
-  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_checks, verify_queue, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_checks, verify_queue, resolve_steps, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
@@ -152,6 +152,19 @@ CREATE TABLE verify_queue (
   asked_at      DATETIME NOT NULL,
   CONSTRAINT fk_queue_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='뒤에서 검증할 병원';
+
+CREATE TABLE resolve_steps (
+  id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id     BIGINT UNSIGNED NOT NULL,
+  step            VARCHAR(20) NOT NULL,                -- site, variants, places, search, ask (resolve.py 의 STEPS)
+  result          ENUM('helped','no_help','error','draft','sent','answered','unclear','dropped') NOT NULL,
+  note            VARCHAR(1000) NOT NULL DEFAULT '',   -- ask 의 draft: 보낼 문안
+  call_request_id BIGINT UNSIGNED NULL,
+  at              DATETIME NOT NULL,
+  KEY ix_step_latest (hospital_id, step, id),
+  KEY ix_step_day (step, at),
+  CONSTRAINT fk_step_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 정보 확인 과제가 어떤 방법을 써 봤는지';
 
 CREATE TABLE hospital_registry (
   hospital_id        BIGINT UNSIGNED PRIMARY KEY,

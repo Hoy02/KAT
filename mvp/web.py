@@ -16,7 +16,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import auth, db, followup, partner, sms, users, verify
+from . import auth, db, followup, partner, resolve, sms, users
 from .agent import make_ctx, run_turn, user_message
 from .agent_data import SAMPLE_PATIENT
 from .worker import KST
@@ -157,12 +157,13 @@ class Session:
 
 
 def verify_loop(s: Session) -> None:
-    """공공데이터 병원을 뒤에서 하나씩 검증한다. 환자가 검색에서 본 병원이 먼저다 (브라우저만 쓰고 AI 는 부르지 않아 무료). VERIFY_BACKGROUND=0 이면 끔."""
+    """공공데이터 병원을 확인될 때까지 뒤에서 한 단계씩 진행한다. 환자가 본 병원이 먼저다. VERIFY_BACKGROUND=0 이면 끔.
+    유료 AI 검색은 VERIFY_AI_DAILY 로 정한 만큼만 하고, 병원에 보내는 문자는 문안만 만든다."""
     while True:
         time.sleep(VERIFY_EVERY)
         try:
-            if not s.busy and (hid := verify.background(s.ctx["db"], datetime.now(KST))):
-                s.ctx["log"]({"verified": hid})
+            if not s.busy and (got := resolve.background(s.ctx["db"], datetime.now(KST), s.client, os.getenv("HOURS_MODEL") or s.ctx["model"])):
+                s.ctx["log"]({"resolve": got})
         except Exception as e:  # DB·브라우저 오류: 다음 차례에 다시
             print(f"검증 오류: {e}")
 

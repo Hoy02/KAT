@@ -94,6 +94,8 @@ def save(path: str, h: dict, found: list[dict], now: datetime, source: str = "we
                       h["id"], f["field"], f["status"], str(f["listed"])[:300], str(f["found"])[:300], str(f["evidence"])[:500], source, url[:500], iso(now)))
         if f["status"] == "corrected" and f["field"] == "phone":
             stmts.append(("UPDATE hospitals SET phone = ? WHERE id = ? AND source = ? AND phone = ?", f["found"], h["id"], SOURCE, f["listed"]))
+        if f["status"] == "corrected" and f["field"] == "address":  # 병원이 직접 알려 준 주소만 여기 온다. 좌표는 옛 주소 것이라 비운다
+            stmts.append(("UPDATE hospitals SET address = ?, lat = NULL, lng = NULL WHERE id = ? AND source = ?", f["found"][:300], h["id"], SOURCE))
     if stmts:
         db.batch(path, stmts)
     for f in found:
@@ -132,7 +134,8 @@ def told(path: str, hid: int, field: str, value: str, evidence: str, source: str
     h = hospitals.get(path, hid)
     listed = {"phone": h["phone"], "address": h["address"], "homepage": h["homepage"]}.get(field, "")
     tel = phone(value)[0] if field == "phone" else ""
-    status = "corrected" if tel and tel != h["phone"] else "confirmed"
+    moved = field == "address" and re.search(r"(?:로|길)\s*\d", value) and re.sub(r"\s", "", value) != re.sub(r"\s", "", h["address"])
+    status = "corrected" if moved or (tel and tel != h["phone"]) else "confirmed"
     save(path, h, [{"field": field, "status": status, "listed": listed, "found": tel or value, "evidence": evidence}], now, source=source)
 
 
@@ -188,7 +191,8 @@ def view(checks: dict) -> list[dict]:
     """에이전트에게 주는 모양."""
     ko = {"confirmed": "확인됨", "corrected": "공공데이터가 틀려서 고침", "conflict": "공공데이터와 다름. 병원에 물어야 함", "not_found": "확인하지 못함"}
     src = {"web": "병원 홈페이지", "call": "병원 통화", "sms": "병원 문자"}
-    return [{"item": FIELDS[f], "status": ko[r["status"]], **({"found": r["found_value"]} if r["found_value"] else {}), "source": src[r["source"]],
+    where = lambda r: "카카오맵" if "kakao.com" in r["source_url"] else src[r["source"]]
+    return [{"item": FIELDS[f], "status": ko[r["status"]], **({"found": r["found_value"]} if r["found_value"] else {}), "source": where(r),
              "checked_on": datetime.fromisoformat(r["checked_at"]).astimezone(KST).date().isoformat()} for f, r in checks.items() if f in FIELDS]
 
 

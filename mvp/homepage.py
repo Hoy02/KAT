@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 
-from . import browser, db, hospitals, progress
+from . import browser, db, hospitals, places, progress
 from .hours import VIEW, _block, _hosts, _norm_url, _pages, _plain, _view, squash
 from .prices import _Site
 from .schedule import KST, iso
@@ -232,6 +232,12 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
     elif not (force or due(path, h, now)):
         return h
     try:
+        if not found and any(places.ready().values()):  # 유료 검색 전에 지도 서비스에 등록된 홈페이지부터 확인
+            try:
+                if url := places.homepage(h):
+                    found = verify({**h, "homepage": url})
+            except places.PlacesError:
+                pass
         if not found:
             progress.step("find_home")
             found = research(client, os.getenv("HOURS_MODEL") or model, h)
@@ -251,7 +257,7 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
     db.batch(path, stmts)
     if found and found.get("site"):  # 이미 읽은 글자로 주소·전화도 함께 대조해 쌓는다
         from . import verify as checks
-        checks.from_site(path, {**h, "homepage": listed}, found["site"], now)
+        checks.from_site(path, {**h, "homepage": found["url"]}, found["site"], now)
     progress.step("home", page=urlsplit(f["url"]).hostname, url=f["url"]) if found else progress.step("no_home")
     if log:
         log({"homepage_research": h["id"], "found": {k: v for k, v in found.items() if k != "site"} if found else None})

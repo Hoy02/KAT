@@ -23,6 +23,7 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 | `mvp/prices.py` | 병원 홈페이지의 가격 조사 (이벤트 페이지, 수가표 이미지. 지금은 울쎄라만) |
 | `mvp/details.py` | 병원 상세 정보 조사 (오시는 길, 주차, 의료진, 예약·상담 링크, 통역·마취·결제)와 빈칸 |
 | `mvp/registry.py` | 공공데이터 병원 명단 불러오기 (이상값 정리, 유치기관 명단·전문의 수) |
+| `mvp/resolve.py`, `mvp/places.py` | 병원 정보가 확인될 때까지 다음 방법으로 넘어가는 과제 처리 (홈페이지 → 주소 변형 → 지도 서비스 → AI 검색 → 병원에 문자) |
 | `mvp/verify.py` | 공공데이터를 병원 홈페이지·통화와 대조해 확인·수정하고 기록을 쌓음 (브라우저만 사용, 무료) |
 | `mvp/homepage.py` | 홈페이지가 없는 병원의 공식 홈페이지를 웹에서 찾아 저장 (주소·이름·전화 대조, 병원 직접 운영 사이트인지 재확인) |
 | `mvp/progress.py` | 환자 화면의 진행 로그 (툴과 홈페이지 조사가 지금 하는 일을 한 줄씩, 한국어·영어) |
@@ -149,6 +150,7 @@ python -m mvp.agent      # 터미널에서 에이전트와 대화 (승인은 y/N
 python call.py           # 단독 AI 전화 PoC
 python -m mvp.hours 305           # 그 병원의 영업시간을 웹에서 조사 (유료: 검색 요금 + 토큰)
 python -m mvp.registry data/HIRA_피부과_1477_공식데이터.csv --apply  # 공공데이터 병원 명단 넣기·갱신 (무료. --apply 를 빼면 보기만)
+python -m mvp.resolve --status     # 확인 과제가 어디까지 됐고 무엇을 기다리는지. --next 20 진행, --asks 문안 보기, --send <번호> 승인 후 발송
 python -m mvp.verify --next 20     # 공공데이터를 홈페이지와 대조해 확인·수정 (무료). --status 로 진행 상황
 python -m mvp.homepage --missing 20  # 홈페이지가 없는 비파트너 병원을 최대 20곳 찾고, 찾으면 진료시간·상세 정보까지 조사 (유료)
 python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병원을 최대 20곳 조사
@@ -165,6 +167,9 @@ python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병�
 | `SMS_MODE`, `KAT_SMS_CHANNEL_ID` | `kat` 이면 실제 문자 발송, 비우면 모의 발송 / 문자 채널 |
 | `ANTHROPIC_API_KEY`, `AGENT_MODEL`, `AGENT_EFFORT` | Claude 인증, 모델(`claude-haiku-5-5` 권장: 반복 테스트), 추론 깊이 |
 | `HOURS_MODEL` | 영업시간·홈페이지 가격 조사에 쓸 모델 (비우면 `AGENT_MODEL`) |
+| `KAKAO_REST_KEY`, `NAVER_API_KEY_ID`, `NAVER_API_KEY` | (선택) 지도 서비스 장소 검색으로 병원 정보 대조 |
+| `VERIFY_AI_DAILY` | 확인이 안 된 병원을 AI 로 검색할 하루 최대 병원 수. 유료라 기본 0 |
+| `VERIFY_BACKGROUND` | 0 이면 웹 콘솔이 뒤에서 하는 자동 검증을 끔 |
 | `KAKAO_JS_KEY` | 지도 카드용 카카오 JavaScript 키 (`http://localhost:5173` 도메인 등록) |
 | `KAT_MAX_CALL_SEC`, `TRANSCRIPT_WAIT_SEC`, `MVP_DB`, `MVP_PORT`, `WEB_PORT` | 통화 시간, 받아쓰기 대기, DB 경로, 포트 |
 | `MVP_DATA_KEY` | 사전 질문 답변 암호화 키 (`python -m mvp.crypto newkey`). 잃어버리면 복구 불가, 따로 백업 |

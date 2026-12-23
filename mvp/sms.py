@@ -139,6 +139,8 @@ def receive(path: str, phone: str, content: str, chat_room_id=None, kat_chat_id=
     h = db.one(path, "SELECT name FROM hospitals WHERE id = ?", out["hospital_id"])
     db.add_event(path, out["ref"], f"{h['name'] if h else '병원'}에서 {out['ref']} 건으로 문자가 왔습니다",
                  {"kind": "hospital_sms", "ref": out["ref"], "content": content.strip()[:2000]})
+    from . import resolve  # 정보 확인 문자의 답장이면 바로 병원 정보에 반영한다
+    resolve.heard(path, out["call_request_id"], content, datetime.now(KST))
     return out["ref"]
 
 

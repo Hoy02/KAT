@@ -95,9 +95,10 @@ def read(path, today: date) -> list[dict]:
 _HOSPITAL = ("INSERT INTO hospitals (ykiho, name, address, gu, dong, lat, lng, phone, homepage, departments, source, source_synced_at) "
              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '" + SOURCE + "', UTC_TIMESTAMP()) AS n ON DUPLICATE KEY UPDATE "
              # 샘플·직접 등록 병원은 그대로 두고, 이 명령으로 넣은 병원만 새 값으로 바꾼다. 확인된 홈페이지는 지킨다
-             + ", ".join(f"{c} = IF(hospitals.source = '{SOURCE}', n.{c}, hospitals.{c})" for c in ("name", "address", "gu", "dong", "lat", "lng", "departments", "source_synced_at"))
+             + ", ".join(f"{c} = IF(hospitals.source = '{SOURCE}', n.{c}, hospitals.{c})" for c in ("name", "gu", "dong", "departments", "source_synced_at"))
              # 검증하며 고친 전화번호는 지킨다
              + f", phone = IF(hospitals.source = '{SOURCE}' AND NOT EXISTS (SELECT 1 FROM hospital_checks c WHERE c.hospital_id = hospitals.id AND c.field = 'phone' AND c.status = 'corrected'), n.phone, hospitals.phone)"
+             + "".join(f", {c} = IF(hospitals.source = '{SOURCE}' AND NOT EXISTS (SELECT 1 FROM hospital_checks c WHERE c.hospital_id = hospitals.id AND c.field = 'address' AND c.status = 'corrected'), n.{c}, hospitals.{c})" for c in ("address", "lat", "lng"))
              + f", homepage = IF(hospitals.source = '{SOURCE}' AND NOT EXISTS (SELECT 1 FROM hospital_facts f WHERE f.hospital_id = hospitals.id AND f.field = '_home'), n.homepage, hospitals.homepage)")
 _REGISTRY = ("INSERT INTO hospital_registry (hospital_id, as_of, opened_on, doctors, derm_specialists, ps_specialists, specialists, raw_phone, raw_homepage, issues) "
              "SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM hospitals WHERE ykiho = ? AND partner_status <> 'active' ON DUPLICATE KEY UPDATE "
@@ -123,6 +124,8 @@ def apply(path: str, rows: list[dict], as_of: date) -> None:
     create_table(path)
     from . import verify
     verify.setup(path)
+    from . import resolve
+    resolve.setup(path)
     rows = same_place(path, rows)
     stmts = []
     for r in rows:
