@@ -28,7 +28,7 @@ _LAYOUT = """(key) => {
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (w.nextNode()) { const p = w.currentNode.parentElement; if (p && p.offsetParent && re.test(w.currentNode.data)) ys.push(y(p)); }
   return { height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), ys,
-           links: [...document.querySelectorAll('a[href]')].map((a) => [(a.innerText.trim() || a.getAttribute('aria-label') || a.title || a.querySelector('img')?.alt || '').slice(0, 40), a.href]) };
+           links: [...document.querySelectorAll('a[href]')].map((a) => [(a.innerText.trim() || a.textContent.replace(/\\s+/g, ' ').trim() || a.getAttribute('aria-label') || a.title || a.querySelector('img')?.alt || '').slice(0, 40), a.href]) };
 }"""
 
 
@@ -149,9 +149,19 @@ class Viewer:
                 continue
         parts = min(MAX_PARTS, max(1, -(-(info["height"] - (TILE - STEP)) // STEP)))
         host = urlsplit(page.url).hostname
+        # 마우스를 올려야 펼쳐지는 메뉴의 글자는 화면 글자에 없다. 병원의 시술 목록이 여기 있는 경우가 많아 따로 붙인다
+        shown = re.sub(r"\s", "", "".join(texts))
+        hidden = list(dict.fromkeys(re.sub(r"\s+", " ", t) for t, h in info["links"] if t and urlsplit(urljoin(page.url, h)).hostname == host and re.sub(r"\s", "", t) not in shown))
+        if hidden:
+            texts.append("메뉴: " + " | ".join(hidden[:80]))
         self.all_links = [(t, urljoin(page.url, h)) for t, h in info["links"]]  # 다른 사이트로 나가는 것 포함 (예약·상담 채널 찾기)
-        links = list(dict.fromkeys((t, urljoin(page.url, h)) for pat in self.link_words for t, h in info["links"]
-                                   if urlsplit(h).hostname == host and re.search(pat, f"{t} {h}", re.I)))[:25]
+        links = {}
+        for pat in self.link_words:
+            for t, h in info["links"]:
+                u = urljoin(page.url, h).split("#")[0]
+                if urlsplit(u).hostname == host and u != page.url and re.search(pat, f"{t} {h}", re.I) and (u not in links or not links[u]):
+                    links[u] = re.sub(r"\s+", " ", t)
+        links = [(t, u) for u, t in links.items()][:50]
         return {"url": url, "final_url": page.url, "text": "\n".join(texts), "links": links, "parts": parts, "height": info["height"],
                 "hints": sorted({min(parts, int(y // STEP) + 1) for y in info["ys"] if y >= 0})}
 

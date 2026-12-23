@@ -29,10 +29,12 @@ SOON = timedelta(days=7)     # 확인하지 못한 곳을 다시 볼 때까지
 FIELDS = {"homepage": "홈페이지", "address": "주소", "phone": "전화번호", "specialists": "피부과 전문의 수"}
 ASK = {"address": "지금 주소와 층이 어떻게 되는지", "phone": "대표 전화번호가 무엇인지", "specialists": "피부과 전문의가 진료하는지"}
 MIGRATION = Path(__file__).resolve().parent.parent / "docs" / "migrations" / "2026-12-23_hospital_checks.sql"
-TREATS = {"리쥬란": r"리쥬란|rejuran", "울쎄라": r"울쎄라|ulthera", "써마지": r"써마지|thermage", "보톡스": r"보톡스|botox|보툴리눔", "필러": r"필러|filler", "레이저 토닝": r"토닝|toning",
+TREATS = {"리쥬란": r"리쥬란|rejuran", "울쎄라": r"울쎄라|ulthera", "써마지": r"써마지|thermage", "보톡스": r"보톡스|botox|보[툴튤]리[눔늄]", "필러": r"필러|filler", "레이저 토닝": r"토닝|toning",
           "쥬베룩": r"쥬베룩|juvelook", "스킨부스터": r"스킨\s*부스터", "물광 주사": r"물광", "슈링크": r"슈링크|shurink", "인모드": r"인모드|inmode", "온다": r"온다\s*(리프팅|다이어트)|onda\b",
           "소프웨이브": r"소프웨이브|sofwave", "덴서티": r"덴서티|density", "올리지오": r"올리지오|oligio", "티타늄 리프팅": r"티타늄", "실리프팅": r"실\s*리프팅", "스컬트라": r"스컬트라|sculptra",
-          "포텐자": r"포텐자|potenza", "피코 레이저": r"피코|pico", "엑소좀": r"엑소좀", "제모": r"제모"}
+          "포텐자": r"포텐자|potenza", "피코 레이저": r"피코|pico", "엑소좀": r"엑소좀", "제모": r"제모(?!\s*효과)",
+          "리투오": r"리투오", "셀르디엠": r"셀르디엠", "레디어스": r"레디어스|radiesse", "엘란쎄": r"엘란쎄|ellanse", "프로파운드": r"프로파운드|profound", "세르프": r"세르프",
+          "볼뉴머": r"볼뉴머|volnewmer", "텐써마": r"텐써마|10therma", "브이빔": r"브이빔|v-?beam", "LDM": r"\bLDM\b", "실펌": r"실펌", "레티젠": r"레티젠", "스킨바이브": r"스킨바이브|skinvive"}
 NUMBER = re.compile(r"(?<![\d-])(?:(0\d{1,2})[)\s.\-]{0,3}(\d{3,4})[\s.\-]{1,3}(\d{4})|(1[568]\d{2})[\s.\-]{1,3}(\d{4}))(?![\d-])")
 _busy = threading.Lock()     # 브라우저를 한 번에 하나만 (뒤에서 도는 검증이 PC 를 느리게 하지 않게)
 
@@ -124,7 +126,7 @@ def from_site(path: str, h: dict, site: dict, now: datetime) -> list[dict]:
                  "ON DUPLICATE KEY UPDATE value = n.value, evidence = n.evidence, source_url = n.source_url, checked_at = n.checked_at",
            h["id"], h["homepage"], f"{h['name']} / 일치: {', '.join(site['matched'])}", site["proof"][:500], iso(now))
     db.run(path, "INSERT INTO hospital_facts (hospital_id, field, value, evidence, source, source_url, checked_at) VALUES (?, '_treats', ?, '홈페이지에 시술 이름이 나옴', 'web', ?, ?) AS n "
-                 "ON DUPLICATE KEY UPDATE value = n.value, source_url = n.source_url, checked_at = n.checked_at", h["id"], ", ".join(treatments(site["text"])), h["homepage"], iso(now))
+                 "ON DUPLICATE KEY UPDATE value = n.value, source_url = n.source_url, checked_at = n.checked_at", h["id"], ", ".join(treatments(site["text"] + "\n" + site.get("lists", ""))), h["homepage"], iso(now))
     return save(path, h, [{"field": "homepage", "status": "confirmed", "listed": h["homepage"], "found": "", "evidence": "일치: " + ", ".join(site["matched"])},
                           *compare(h, site["text"])], now, url=site["proof"])
 

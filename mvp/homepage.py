@@ -178,12 +178,13 @@ def read_site(h: dict, viewer=None) -> dict:
     """적혀 있는 홈페이지를 브라우저로 열어 글자를 모으고 이 병원 것인지 코드로만 대조한다 (AI 를 쓰지 않아 요금이 없다).
     {same: 이 병원의 사이트인가, text, proof: 근거 페이지, matched, error}"""
     url, host = h["homepage"], (urlsplit(h["homepage"]).hostname or "").removeprefix("www.")
-    out = {"same": False, "text": "", "proof": url, "matched": [], "error": ""}
+    out = {"same": False, "text": "", "proof": url, "matched": [], "error": "", "lists": ""}
     if NOT_OWN.search(host):
         return out
     own, viewer = viewer is None, viewer or browser.Viewer(key=KEY, links=LINK_WORDS)
     try:
         d = viewer.view(url)
+        home_links = list(getattr(viewer, "all_links", []))
         out["text"], more = d["text"], [u for t, u in d["links"] if re.search(LINK_WORDS[0], f"{t} {u}", re.I)][:3]
         for proof in [url, *more]:
             if proof != url:
@@ -197,6 +198,14 @@ def read_site(h: dict, viewer=None) -> dict:
             out["matched"] = [k for k, v in m.items() if v]
             if out["same"] and m["address"] and (m["phone"] or not h["phone"]):  # 볼 것을 다 봤다
                 break
+        if out["same"]:  # 장비·제품·시술 목록 페이지도 읽어 시술 이름을 모은다. 주소·전화 대조에는 섞지 않는다
+            from . import details
+            for what, _, u in details.must_read(home_links, details._Site(re.split(r"[/?]", details._norm_url(url))[0])):
+                if what in ("장비·제품 목록", "시술 목록"):
+                    try:
+                        out["lists"] += "\n" + viewer.view(u)["text"]
+                    except browser.BrowserError:
+                        continue
     except browser.BrowserError as e:
         out["error"] = str(e)
     finally:

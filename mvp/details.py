@@ -27,8 +27,10 @@ from .schedule import KST, iso
 
 FRESH = timedelta(days=30)      # 이보다 오래되면 다시 조사
 SAID = timedelta(days=180)      # 병원이 직접 답한 내용은 이 기간 동안 홈페이지 내용으로 덮어쓰지 않는다
-MAX_ROUNDS, MAX_VIEWS, MAX_NUDGES = 16, 8, 3
-TRIED = "_tried"                # 조사한 시각을 남기는 행 (환자에게 보이지 않음)
+MAX_ROUNDS, MAX_VIEWS, MAX_NUDGES = 18, 8, 3
+MAX_TOKENS = 16000              # 의료진이 많은 병원은 기록이 길다. 모자라면 중간에 잘려 전부 잃는다
+TRIED = "_tried"                # 조사한 시각을 남기는 행 (환자에게 보이지 않음). 값은 VERSION, 아무것도 못 찾았으면 뒤에 :none
+VERSION = "2"                   # 조사 방법을 크게 고치면 올린다. 예전 방법으로 조사한 병원은 다음에 물을 때 다시 조사한다
 
 # 항목: (이름, 병원에 물을 내용. None 이면 묻지 않는다)
 FIELDS = {
@@ -51,7 +53,12 @@ SITE_LANG = "site_languages"
 WEB_LANG = {"en": "영어", "eng": "영어", "zh": "중국어", "cn": "중국어", "chn": "중국어", "tc": "중국어(번체)", "tw": "중국어(번체)", "ja": "일본어", "jp": "일본어",
             "jpn": "일본어", "ru": "러시아어", "vi": "베트남어", "th": "태국어", "mn": "몽골어"}
 KEY = r"오시는|출구|주차|원장|전문의|통역|외국어|마취|예약금|환불|휴진|parking|doctor|interpret"
-LINK_WORDS = (r"의료진|원장|doctor|staff", r"오시는|위치|진료\s*안내|location|contact|map", r"소개|about", r"예약|공지|이벤트|안내|notice|reserv|faq", r"시술|리프팅|장비|procedure")
+LINK_WORDS = (r"의료진|원장|doctor|staff", r"오시는|위치|진료\s*안내|location|contact|map", r"시술|리프팅|부스터|장비|라인업|프로그램|클리닉|procedure|device|product|program|treat",
+              r"소개|about", r"예약|공지|이벤트|안내|notice|reserv|faq")
+# 꼭 읽어야 할 페이지: (이름, 메뉴 글자, 주소, 몇 개까지)
+MUST = (("의료진", r"의료진|원장\s*소개|team", r"staff|doctor", 1), ("오시는 길", r"오시는|찾아오|위치|진료\s*안내", r"location|contact|direction", 1),
+        ("장비·제품 목록", r"장비|라인업|보유\s*기기|제품", r"device|equipment|product", 2), ("시술 목록", r"시술|프로그램|진료\s*과목|리프팅|부스터|부스팅", r"procedure|program|treatment|clinic", 2))
+SKIP = re.compile(r"후기|전후|이벤트|공지|영상|칼럼|로그인|회원|약관|개인정보|review|notice|event|promotion|video|login|join|voc|bnf|research|blog", re.I)
 HYPE = re.compile(r"최고|최초|최다|유일|1위|제일|100\s*%|완벽|부작용\s*(없|제로)|안전한|검증된|명의|유수의?\s|손꼽|top\s*\d|best|no\.?\s*1", re.I)
 
 SYSTEM = """당신은 한국 병원 홈페이지에서 방문에 필요한 정보만 조사하는 담당자입니다. 외국인 환자가 병원을 고르고 찾아가는 데 쓰입니다.
@@ -59,8 +66,9 @@ SYSTEM = """당신은 한국 병원 홈페이지에서 방문에 필요한 정�
 - 항목(field)
   - directions: 가까운 역·출구·도보 시간, 층, 출입구 위치. 주소 자체는 뺍니다
   - parking: 주차 가능 여부, 위치, 발렛, 요금
-  - doctors: 의료진 한 명마다 항목을 하나씩 따로 넣습니다. value 는 "이름 직함: 전문의 여부, 대표 경력 3~4개". quote 는 그 사람 이름부터 넣습니다. 의료진을 빠뜨리지 않습니다
-  - treatments: 이 병원이 내세우는 시술과 장비 이름만 10개 이내
+  - doctors: 의료진 한 명마다 항목을 하나씩 따로 넣습니다. value 는 "이름 직함: 전문의 여부, 대표 경력 3~4개". quote 는 그 사람 이름부터 넣습니다. 의료진을 빠뜨리지 않습니다.
+    의료진이 6명을 넘으면 경력은 빼고 "이름 직함: 피부과전문의"처럼 짧게만 넣습니다
+  - treatments: 이 병원이 하는 시술, 장비, 주사 제품 이름을 빠짐없이. 메뉴와 장비·제품·시술 목록 페이지에 있는 이름을 종류별로 묶습니다 (예: "리프팅: 써마지FLX, 울쎄라피 프라임 / 스킨부스터: 리쥬란, 쥬베룩 / 필러: 쥬비덤"). 가격, 대수, 효과는 뺍니다
   - closures: 날짜가 적힌 임시 휴진. 매주 쉬는 요일은 뺍니다
   - languages: 통역이나 외국어 상담이 된다는 안내. 홈페이지가 다른 언어로 있는 것만으로는 넣지 않습니다
   - anesthesia: 받을 수 있는 마취 종류와 비용 (마취과 의사가 있다는 것만으로는 넣지 않습니다)
@@ -73,9 +81,9 @@ SYSTEM = """당신은 한국 병원 홈페이지에서 방문에 필요한 정�
 SAVE = {"name": "save_details", "description": "찾은 정보를 기록한다. web_fetch 나 view_page 로 직접 읽은 페이지만 넣는다. doctors·closures 말고는 항목마다 한 번만 넣는다.",
         "input_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
             "field": {"type": "string", "enum": list(FIELDS)},
-            "value": {"type": "string", "description": "사실만 짧게 정리한 한국어 (400자 이내)"},
+            "value": {"type": "string", "description": "사실만 짧게 정리한 한국어 (400자 이내, treatments 는 900자 이내)"},
             "url": {"type": "string", "description": "읽은 페이지 주소"},
-            "quote": {"type": "string", "description": "근거가 되는 부분을 페이지에서 그대로 옮긴 문구 (800자 이내). 떨어진 줄은 / 로 잇는다"},
+            "quote": {"type": "string", "description": "근거가 되는 부분을 페이지에서 그대로 옮긴 문구 (800자 이내, treatments 는 이름들만 / 로 이어 1200자 이내). 떨어진 줄은 / 로 잇는다"},
             "image_part": {"type": "integer", "description": "글자가 아니라 화면 캡처(이미지)에서 읽었으면 그 화면 번호"}},
             "required": ["field", "value", "url", "quote"]}}}, "required": ["items"]}}
 VIEW = {"name": "view_page", "description": "페이지를 실제 브라우저로 열어 보이는 글자, 링크, 화면 캡처를 받는다.",
@@ -129,7 +137,7 @@ def _check(inp, site: _Site, pages: dict, shots: dict, judge) -> tuple[list[dict
         try:
             if f not in FIELDS or (f not in SEVERAL and any(g["field"] == f for g in good)):
                 raise ValueError("field 가 잘못됐거나 두 번 들어 있습니다")
-            url, value, quote = _norm_url(r.get("url")), NOT_FOUND.sub("", str(r.get("value") or "")).strip()[:600], str(r.get("quote") or "").strip()[:1500]
+            url, value, quote = _norm_url(r.get("url")), NOT_FOUND.sub("", str(r.get("value") or "")).strip()[:950 if f == "treatments" else 600], str(r.get("quote") or "").strip()[:1500]
             if url not in pages or re.split(r"[/?]", url)[0] not in site:
                 raise ValueError("이 병원 홈페이지에서 읽은 페이지가 아닙니다")
             if not value:
@@ -153,6 +161,14 @@ def _check(inp, site: _Site, pages: dict, shots: dict, judge) -> tuple[list[dict
     return [g for i, g in enumerate(good) if i not in wrong], bad
 
 
+def _sub_lang(h: str, host: str) -> str | None:
+    """언어별 홈페이지를 하위 도메인으로 둔 곳: sinsa.clinic.co.kr 의 jpn.clinic.co.kr"""
+    label, _, parent = h.partition(".")
+    if "." not in parent or re.fullmatch(r"(co|or|ne|go|pe|re)\.kr", parent) or parent not in (host, host.partition(".")[2]):
+        return None
+    return {"eng": "영어", "jpn": "일본어", "chn": "중국어"}.get(label) or WEB_LANG.get(label)
+
+
 def channels(links: list, home: str) -> dict[str, tuple[str, str]]:
     """페이지의 링크에서 예약·상담 채널과 홈페이지 언어를 뽑는다. {항목: (값, 근거)}"""
     out, langs, host = {}, [], (urlsplit(home).hostname or "").removeprefix("www.")
@@ -165,6 +181,9 @@ def channels(links: list, home: str) -> dict[str, tuple[str, str]]:
             if (m := re.fullmatch(r"/([a-z]{2,3})/?(?:index\.\w+)?", u.path.lower())) and m[1] in WEB_LANG and WEB_LANG[m[1]] not in langs:
                 langs.append(WEB_LANG[m[1]])
             continue
+        if lang := _sub_lang(h, host):
+            langs += [lang] if lang not in langs else []
+            continue
         kind = ("link_naver" if h in ("booking.naver.com", "m.booking.naver.com") or re.search(r"네이버\s*예약|naver\s*(booking|reserv)", t, re.I) else
                 "link_kakao" if h == "pf.kakao.com" else "link_whatsapp" if h in ("wa.me", "api.whatsapp.com") else
                 "link_line" if h in ("line.me", "lin.ee", "page.line.me") else "link_wechat" if "wechat" in h or "weixin" in h else
@@ -174,6 +193,34 @@ def channels(links: list, home: str) -> dict[str, tuple[str, str]]:
     if langs:
         out[SITE_LANG] = (", ".join(langs), "홈페이지의 언어별 페이지 링크")
     return out
+
+
+def must_read(links: list, site: _Site) -> list[tuple[str, str, str]]:
+    """메뉴에서 꼭 읽어야 할 페이지를 코드로 고른다: [(무엇, 메뉴 글자, 주소)]. 조사 AI 가 공지사항만 보다 끝내지 않게."""
+    out, used = [], set()
+    pool = [(re.sub(r"\s+", " ", t or "").strip(), u.split("#")[0]) for t, u in links if re.split(r"[/?]", _norm_url(u))[0] in site]
+    for what, label, path, n in MUST:
+        hit = lambda t, u: 2 if re.search(label, t, re.I) else 1 if re.search(path, urlsplit(u).path, re.I) else 0
+        cand = [(t, u) for t, u in pool if hit(t, u) and len(t) <= 30 and not SKIP.search(f"{t} {urlsplit(u).path}")]
+        # 메뉴 글자가 맞는 것, 전체 목록(all·list)인 것, 이름이 짧은 것(큰 메뉴)부터
+        for t, u in sorted(dict.fromkeys(cand), key=lambda x: (-hit(*x), not re.search(r"/(all|list)\b", x[1]), len(x[0]))):
+            if _norm_url(u) not in used and n:
+                used.add(_norm_url(u))
+                out.append((what, t, u))
+                n -= 1
+    return out
+
+
+def _join(a: dict, b: dict) -> dict:
+    """시술 목록 두 개를 합친다. 앞의 것에 이미 있는 이름은 다시 적지 않는다."""
+    if all(_plain(x) in _plain(b["value"]) for x in re.split(r"[,/:\n]", a["value"])):
+        return b
+    new = [x.strip() for x in re.split(r"[,/\n]", b["value"]) if _plain(x.split(":")[-1]) and _plain(x.split(":")[-1]) not in _plain(a["value"])]
+    out = a["value"]
+    for x in new:
+        if len(out) + len(x) + 3 <= 950:
+            out += (" / " if ":" in x else ", ") + x
+    return {**a, "value": out, "quote": (a["quote"] + " / " + b["quote"])[:1500]}
 
 
 def _look_more(have: set, opened: list[dict], pages: dict) -> str | None:
@@ -192,7 +239,7 @@ def _look_more(have: set, opened: list[dict], pages: dict) -> str | None:
 def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict], dict]:
     """(확인을 통과한 항목, 예약·상담 링크). h 에서 병원 공개 정보만 꺼내 쓴다."""
     home, site = h["homepage"], _Site(re.split(r"[/?]", _norm_url(h["homepage"]))[0])
-    pages, shots, opened, found, chans, named = {}, {}, [], {}, {}, {}
+    pages, shots, opened, found, chans, named, must = {}, {}, [], {}, {}, {}, []
     own, viewer = viewer is None, viewer or browser.Viewer(key=KEY, links=LINK_WORDS)
     lines = f"오늘: {today}\n병원명: {h['name']}\n주소: {h['address']}\n홈페이지: {home}\n이 병원의 방문 정보를 조사해 save_details 로 기록하세요."
     try:
@@ -200,20 +247,32 @@ def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict
         try:  # 첫 화면은 늘 브라우저로 연다: 링크를 뽑고, 조사 AI 가 어디로 갈지 알게 한다
             first += [{"type": "text", "text": "홈페이지 첫 화면입니다."}, *_view(viewer, {"url": home}, site, pages, shots, opened)]
             chans = channels(getattr(viewer, "all_links", []), home)
+            must = must_read(getattr(viewer, "all_links", []), site)
+            if must:
+                first.append({"type": "text", "text": "아래 페이지는 꼭 읽으세요. web_fetch 를 한 번에 여러 개 불러 읽고, 내용이 비면 view_page 로 엽니다.\n" + "\n".join(f"- {w}: {t or '(이름 없음)'} → {u}" for w, t, u in must)})
         except browser.BrowserError as e:
             first.append({"type": "text", "text": f"브라우저로 첫 화면을 열지 못했습니다: {e}. web_fetch 로 읽으세요."})
         messages = [{"role": "user", "content": first}]
-        tools = [{"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 6, "max_content_tokens": 15000, "allowed_domains": [site.host]}, VIEW, SAVE]
+        tools = [{"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 10, "max_content_tokens": 15000, "allowed_domains": [site.host]}, VIEW, SAVE]
         views, nudges, more = 0, 0, False
         for _ in range(MAX_ROUNDS):
-            resp = progress.create(client, opened, model=model, max_tokens=6000, system=SYSTEM, tools=tools, messages=messages, cache_control={"type": "ephemeral"})
+            resp = progress.create(client, opened, model=model, max_tokens=MAX_TOKENS, system=SYSTEM, tools=tools, messages=messages, cache_control={"type": "ephemeral"})
             messages.append({"role": "assistant", "content": resp.content})
             for k, text in _pages(resp.content).items():
                 pages[k] = pages.get(k, "") + "\n" + text
             if resp.stop_reason == "pause_turn":
                 continue
             calls = [b for b in resp.content if b.type == "tool_use"]
+            if resp.stop_reason == "max_tokens" and nudges < MAX_NUDGES:  # 기록이 길어 잘렸다: 버리지 말고 나눠서 다시 받는다
+                nudges += 1
+                messages[-1:] = [{"role": "assistant", "content": "(기록이 너무 길어 중간에 잘렸습니다)"},
+                                 {"role": "user", "content": "잘려서 저장되지 않았습니다. 먼저 doctors 를 뺀 항목만 save_details 로 보내세요. 의료진은 그다음에 이름과 전문의 여부만 짧게 보내세요."}]
+                continue
             if resp.stop_reason != "tool_use" or not calls:
+                if resp.stop_reason == "end_turn" and not found and nudges < MAX_NUDGES:  # 말로만 끝냈다
+                    nudges += 1
+                    messages.append({"role": "user", "content": "아직 저장하지 않았습니다. 읽은 페이지에서 찾은 것을 save_details 로 보내세요."})
+                    continue
                 break
             results, done = [], False
             for b in calls:
@@ -234,10 +293,17 @@ def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict
                     good, bad = _check(b.input, site, pages, shots, lambda items: _judge(client, model, items))
                     for g in good:
                         key = (g["field"], _name(g["value"]) if g["field"] == "doctors" else _plain(g["value"])[:12] if g["field"] in SEVERAL else "")
+                        if (was := found.get(key)) and g["field"] == "treatments":  # 새로 찾은 것만 보내도 앞의 목록을 잃지 않는다
+                            g = _join(was, g)
                         found[key] = g
                     if bad and nudges < MAX_NUDGES:
                         nudges += 1
                         raise ValueError("받지 않은 항목이 있습니다. 나머지는 저장했습니다. 고칠 수 있는 것만 고쳐 다시 보내고, 분명하지 않으면 빈 목록을 보내세요.\n" + "\n".join(bad))
+                    unread = [m for m in must if _norm_url(m[2]) not in pages]
+                    if not more and unread:
+                        more = True
+                        raise ValueError("저장했습니다. 아직 읽지 않은 중요한 페이지가 있습니다. 읽고 새로 찾은 것만 save_details 로 보내세요. treatments 는 전체 목록으로 다시 보냅니다. 없으면 빈 목록을 보내세요.\n"
+                                         + "\n".join(f"- {w}: {u}" for w, _, u in unread))
                     if not more and (tip := _look_more({f for f, _ in found}, opened, pages)):
                         more = True
                         raise ValueError(tip)
@@ -250,6 +316,8 @@ def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict
         for who, url in named.items():  # 경력을 확인하지 못한 의료진도 이름이 페이지에 있으면 남긴다 (한 명뿐인 병원처럼 보이지 않게)
             if ("doctors", who) not in found and who in _plain(pages.get(_norm_url(url), "")):
                 found["doctors", who] = {"field": "doctors", "value": f"{who}: 세부 경력은 확인하지 못함", "quote": who, "url": url}
+        if seen := verify.treatments("\n".join(pages.values())):  # 읽은 모든 페이지에서 코드로도 시술 이름을 모은다
+            chans["_treats"] = (", ".join(seen), "홈페이지에 시술 이름이 나옴")
         merged = {}
         for g in found.values():
             m = merged.setdefault(g["field"], {**{k: g[k] for k in ("field", "url")}, "value": [], "quote": []})
@@ -281,12 +349,15 @@ def save(path: str, h: dict, found: list[dict], chans: dict, now: datetime) -> N
     stmts = [("DELETE FROM hospital_facts WHERE hospital_id = ? AND source = 'web' AND field NOT IN ('_home', '_treats')", h["id"])] if found or chans else []
     new = [(g["field"], g["value"], g["quote"], g["url"]) for g in found] + [(k, v, why, h["homepage"]) for k, (v, why) in chans.items()]
     stmts += [(_PUT, h["id"], f, v[:1000], q[:1500], "web", u[:500], iso(now)) for f, v, q, u in new if f not in said]
-    db.batch(path, stmts + [(_PUT, h["id"], TRIED, "", "", "web", "", iso(now))])
+    db.batch(path, stmts + [(_PUT, h["id"], TRIED, VERSION if found else VERSION + ":none", "", "web", "", iso(now))])
 
 
 def due(path: str, h: dict, now: datetime) -> bool:
-    r = db.one(path, "SELECT checked_at FROM hospital_facts WHERE hospital_id = ? AND field = ?", h["id"], TRIED)
-    return bool(h["homepage"]) and h.get("home_ok", True) and (not r or now - datetime.fromisoformat(r["checked_at"]) > FRESH)
+    r = db.one(path, "SELECT value, checked_at FROM hospital_facts WHERE hospital_id = ? AND field = ?", h["id"], TRIED)
+    if r and r["value"].split(":")[0] != VERSION:
+        r = None
+    fresh = timedelta(days=1) if r and r["value"].endswith(":none") else FRESH  # 아무것도 못 찾은 것은 조사된 것이 아니다. 다음 날 다시
+    return bool(h["homepage"]) and h.get("home_ok", True) and (not r or now - datetime.fromisoformat(r["checked_at"]) > fresh)
 
 
 def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, force: bool = False) -> None:
@@ -330,7 +401,7 @@ def view(path: str, h: dict) -> dict:
     checks = verify.latest(path, h["id"]).get(h["id"], {})
     open_ = [{"field": "check_" + f, "name": f"{verify.FIELDS[f]} (공공데이터와 홈페이지가 다름)", "name_en": {"address": "current address", "phone": "main phone number", "specialists": "dermatologists on staff"}[f], "ask": verify.ASK[f]}
              for f, r in checks.items() if r["status"] == "conflict" and f in verify.ASK]
-    return {"facts": facts, "verified": verify.view(checks), "links": links, "site_languages": got[SITE_LANG]["value"] if SITE_LANG in got else None,
+    return {"facts": facts, "treatments_on_site": h.get("mentioned") or [], "verified": verify.view(checks), "links": links, "site_languages": got[SITE_LANG]["value"] if SITE_LANG in got else None,
             "missing": [{"field": f, "name": name, "name_en": NAMES_EN[f], "ask": ask} for f, (name, ask) in FIELDS.items() if ask and f not in got] + open_,
             "public_record": public_record(h),
             "not_checked_here": ([] if h.get("registry") else ["외국인환자 유치기관 등록 여부"]) + ["평점·후기"]}

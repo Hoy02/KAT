@@ -319,7 +319,7 @@ def get_hospital_details(inp, ctx):
     return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] if h["home_ok"] else None, **d,
             **({"known_prices": prices} if prices else {}),
             "message": "facts 와 known_prices 에 있는 것만 말하고 확인일을 밝히세요. missing 과 not_checked_here 는 '아직 확인하지 못했다'고 솔직하게 알리고, "
-                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술은 facts 의 treatments 로만 말합니다(검색 결과의 procedures 는 홈페이지에 이름이 나온 것). 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
+                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 시술을 물으면 facts 의 treatments 를 종류별로 빠짐없이 전하고, treatments_on_site 에만 있는 것은 '홈페이지에 이름이 나온다'고 말합니다. 둘 중 어디에든 있는 시술을 '하는지 모른다'고 하지 않습니다. 지금 받을 수 있는지와 가격은 병원 확인이 필요하다고 덧붙입니다. 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
                        + ("" if h["homepage"] else " 웹에서도 이 병원의 공식 홈페이지를 찾지 못해 조사하지 못했습니다.")
                        + (" hours 는 확인한 적 없는 샘플 값이니 진료시간은 '아직 확인하지 못했다'고 말하세요." if h["hours"]["sample"] else "")}
 

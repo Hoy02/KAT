@@ -119,7 +119,36 @@ class Research(unittest.TestCase):
         mixed = item("doctors", "이동헌 대표원장: 서울대학교 졸업", "피부과전문의 서울대학교 졸업", DOC)
         got, _, c = self.run_it([LEE1, mixed])
         self.assertEqual(got["doctors"].split("\n")[1], "이동헌: 세부 경력은 확인하지 못함")
-        self.assertIn("이름", c.sent[-1]["messages"][-1]["content"][0]["content"])
+        told = [r["content"] for m in c.sent[-1]["messages"] if isinstance(m["content"], list) for r in m["content"] if isinstance(r, dict) and r.get("is_error")]
+        self.assertTrue(any("받지 않은 항목" in t and "이름" in t for t in told), told)
+
+    def test_menu_pages_are_chosen_by_code(self):
+        S = "https://sinsa.clinic.co.kr"
+        links = [("의료진 소개", S + "/staff"), ("시술 후기", S + "/procedure/review"), ("세르프 리프팅", S + "/procedure/view/537"), ("리프팅", S + "/procedure/view/524"),
+                 ("부스팅", S + "/procedure/view/533"), ("레이저 라인업", S + "/device/all"), ("부스터 라인업", S + "/product/all"), ("공지", S + "/notice"), ("리프팅", "https://other.example/x")]
+        got = [u.removeprefix(S) for _, _, u in details.must_read(links, details._Site("sinsa.clinic.co.kr"))]
+        self.assertEqual(got, ["/staff", "/device/all", "/product/all", "/procedure/view/524", "/procedure/view/533"])
+
+    def test_language_sites_on_subdomains(self):
+        links = [("", f"https://{x}.clinic.co.kr/") for x in ("eng", "jpn", "chn", "gangnam")] + [("", "https://en.other.co.kr/")]
+        self.assertEqual(details.channels(links, "https://sinsa.clinic.co.kr/")["site_languages"][0], "영어, 일본어, 중국어")
+        self.assertNotIn("site_languages", details.channels([("", "https://en.co.kr/")], "https://clinic.co.kr/"))
+
+    def test_treatment_lists_add_up(self):
+        a, b = {"value": "리프팅: 써마지, 울쎄라", "quote": "써마지"}, {"value": "스킨부스터: 리쥬란, 쥬베룩", "quote": "리쥬란"}
+        self.assertEqual(details._join(a, b)["value"], "리프팅: 써마지, 울쎄라 / 스킨부스터: 리쥬란, 쥬베룩")
+        self.assertEqual(details._join(a, {"value": "리프팅: 써마지, 울쎄라, 온다", "quote": "x"})["value"], "리프팅: 써마지, 울쎄라, 온다")
+
+    def test_cut_off_answer_is_asked_again(self):
+        c = FakeClaude([PARK])
+        real, n = c.messages.create, []
+
+        def create(**k):
+            n.append(1)
+            return NS(stop_reason="max_tokens", content=[]) if len(n) == 1 else real(**k)
+        c.messages = NS(create=create)
+        found, _ = details.research(c, "m", self.H, date(2026, 12, 23), FakeViewer())
+        self.assertIn("parking", [f["field"] for f in found])
 
 
 @needs_mysql
