@@ -11,7 +11,7 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 |---|---|
 | `mvp/web.py`, `mvp/web/` | 웹 테스트 콘솔 (환자 채팅 화면 `/`, 병원 관리자 대시보드 `/admin`) |
 | `mvp/agent.py` | 에이전트 대화 루프, 시스템 지시문, 터미널용 CLI |
-| `mvp/agent_tools.py` | 에이전트 툴 25개 (정의와 구현) |
+| `mvp/agent_tools.py` | 에이전트 툴 28개 (정의와 구현) |
 | `mvp/agent_data.py`, `data/hira_sample10.csv`, `mvp/seed_mysql.py` | 샘플 병원·시술 데이터와 MySQL 적재 |
 | `mvp/partner.py` | 파트너 병원 예약 시스템 (예약, 예약 가능 시간, 병원 정보, 예약 후 안내) |
 | `mvp/followup.py` | 방문 전 리마인더, 시술 후 경과 확인 |
@@ -27,6 +27,7 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 | `mvp/verify.py` | 공공데이터를 병원 홈페이지·통화와 대조해 확인·수정하고 기록을 쌓음 (브라우저만 사용, 무료) |
 | `mvp/homepage.py` | 홈페이지가 없는 병원의 공식 홈페이지를 웹에서 찾아 저장 (주소·이름·전화 대조, 병원 직접 운영 사이트인지 재확인) |
 | `mvp/progress.py` | 환자 화면의 진행 로그 (툴과 홈페이지 조사가 지금 하는 일을 한 줄씩, 한국어·영어) |
+| `mvp/assistant.py` | 회원별 대화 저장(암호화)과 비서의 기억 |
 | `mvp/users.py` | 회원가입, 회원 정보 |
 | `mvp/server.py`, `mvp/worker.py` | AI 전화 발신 작업자, KAT 웹훅 수신 |
 | `mvp/prompt.py`, `mvp/speech.py`, `mvp/kat.py` | 통화 지시문 조립, 한국어 발음 변환, KAT 공용 함수 |
@@ -86,6 +87,8 @@ Claude 에이전트 ── 툴 선택 ──┬─ 파트너 병원: 예약 요�
 | | `check_hospital_prices` | 저장된 울쎄라 가격 확인, 없으면 병원 홈페이지에서 조사 |
 | | `record_hospital_fact` | 병원이 문자·통화로 답한 주차·통역·마취·결제 등 저장 |
 | | `record_price_quote` | 병원이 문자·통화로 말한 울쎄라 가격 저장, 빈칸 확인 |
+| 개인 비서 | `remember`, `forget` | 회원의 취향·계획·관심을 기억하고 지움 (건강 정보는 따로 동의한 경우만) |
+| | `recall_past_chat` | 그 회원의 지난 대화에서 찾기 |
 | 공통 | `list_my_bookings` | 로그인한 회원의 예약·문의·대기 목록 |
 | | `get_request_status` | 예약(P-)·문의(C-) 상태와 통화 기록 |
 | | `escalate_red_flag` | 위험 신호 시 119·병원 연락처 안내 |
@@ -111,6 +114,7 @@ mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_contact_ho
 mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_price_quotes.sql
 mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_web_prices.sql
 mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_hospital_facts.sql
+mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_personal_assistant.sql
 ```
 
 저장소는 MySQL 8.0 입니다 (`.env` 의 `MYSQL_*`, `MVP_DB=mysql:ai-call`). 테스트(`python -m unittest discover -s tests -t .`)는 별도 스키마 `ai-call_test` 를 만들어 씁니다.
@@ -173,11 +177,11 @@ python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병�
 | `KAKAO_JS_KEY` | 지도 카드용 카카오 JavaScript 키 (`http://localhost:5173` 도메인 등록) |
 | `KAT_MAX_CALL_SEC`, `TRANSCRIPT_WAIT_SEC`, `MVP_DB`, `MVP_PORT`, `WEB_PORT` | 통화 시간, 받아쓰기 대기, DB 경로, 포트 |
 | `MVP_DATA_KEY` | 사전 질문 답변 암호화 키 (`python -m mvp.crypto newkey`). 잃어버리면 복구 불가, 따로 백업 |
-| `TRANSCRIPT_RETAIN_DAYS`, `ANSWER_RETAIN_DAYS` | 보관 기간(일, 기본 90). `python -m mvp.retention` 을 하루 한 번 실행해 파기 |
+| `TRANSCRIPT_RETAIN_DAYS`, `ANSWER_RETAIN_DAYS`, `CHAT_RETAIN_DAYS` | 통화 기록, 예약 답변, 대화의 보관 기간(일, 기본 90). `python -m mvp.retention` 을 하루 한 번 실행해 파기 |
 
 ## 알아 둘 점
 
-- **테스트 전용입니다.** 회원은 이메일·비밀번호로 로그인하지만 웹 콘솔의 대화 세션은 하나라서 여러 사람이 동시에 쓸 수 없습니다. 관리자 세션은 메모리에 있어 서버를 다시 켜면 다시 로그인해야 합니다. 외부에 공개하기 전에 회원별 세션과 HTTPS 가 필요합니다.
+- **테스트 전용입니다.** 대화·기억·승인은 회원마다 분리되고 암호화해 저장됩니다. 로그인은 30일 유지됩니다. 테스트 시계는 모든 회원에게 함께 적용됩니다. 관리자 세션은 메모리에 있어 서버를 다시 켜면 다시 로그인해야 합니다. 외부에 공개하기 전에 HTTPS 와 테스트 기능 제거가 필요합니다.
 - 실제 문자(`SMS_MODE=kat`)의 예약 발송은 `mvp.server` 가 켜져 있어야 나갑니다. 테스트 시계는 모의 문자에만 적용됩니다.
 - 이미지 시간표와 자바스크립트 페이지는 서버 PC에 설치된 Edge 또는 Chrome으로 읽습니다. 둘 다 없으면 글자로 된 페이지만 읽습니다. 로그인·클릭이 필요한 화면, `robots.txt`가 막은 사이트는 읽지 않습니다.
 - 읽은 시간은 한 번 더 따로 읽어 요일과 시작·종료 시각이 같을 때만 저장합니다. 두 번 모두 똑같이 잘못 읽으면 걸러지지 않으며, 끝내 확인하지 못하면 '모름'으로 둡니다.

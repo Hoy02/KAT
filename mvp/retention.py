@@ -3,6 +3,7 @@
 기간은 법무 검토 전 제안값이며 .env 로 바꾼다.
   TRANSCRIPT_RETAIN_DAYS (기본 90): 통화 대화 기록과 통화 지시문(환자 연락처가 들어 있음). 통화를 걸 때 calls.retain_until 로 정해 둔다
   ANSWER_RETAIN_DAYS (기본 90): 예약 일시가 이만큼 지난 예약의 사전 질문 답변
+  CHAT_RETAIN_DAYS (기본 90): 이만큼 쓰지 않은 대화. 비서의 기억은 회원이 지울 때까지 둔다
   health_profiles 는 행마다 정한 retain_until 이 지나면 지운다.
 """
 
@@ -26,6 +27,8 @@ def purge(path: str, today: date | None = None) -> dict:
                               "WHERE retain_until < ? AND prompt <> '[보관 기간 지나 파기]'", today.isoformat()).rowcount,
         "booking_answers": db.run(path, "DELETE a FROM booking_answers a JOIN bookings b ON b.id = a.booking_id "
                                         "WHERE b.starts_at < ?", cutoff).rowcount,
+        "conversations": db.run(path, "DELETE FROM conversations WHERE updated_at < ?",
+                                (today - timedelta(days=days("CHAT_RETAIN_DAYS"))).isoformat()).rowcount,
         "health_profiles": db.run(path, "DELETE FROM health_profiles WHERE retain_until < ?", today.isoformat()).rowcount,
     }
     for table, n in out.items():

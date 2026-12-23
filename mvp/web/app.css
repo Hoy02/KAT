@@ -226,6 +226,10 @@ body { min-height: 100dvh; }
 .mine__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-sm); }
 .mine__item { padding: var(--space-md); border-radius: var(--radius-input); background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); font-size: var(--text-sm); }
 .mine__item .label__name { font-size: var(--text-sm); }
+.me__row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); }
+.me__row > span:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.me__row .btn { flex: none; white-space: nowrap; }
+.me__buttons { display: flex; flex: none; gap: var(--space-xs); }
 .pill { flex: none; padding: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); background: var(--color-paper-3); font-size: var(--text-xs); white-space: nowrap; }
 .pill--requested { background: var(--p-wed); }
 .pill--confirmed { background: var(--color-ink); color: var(--color-paper); }

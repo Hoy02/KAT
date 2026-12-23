@@ -24,7 +24,8 @@
   <button type="button" class="switch__tab" aria-pressed="true" data-view="chat">대화</button>
   <button type="button" class="switch__tab" aria-pressed="false" data-view="tools">툴 기록 <span class="mono tool-count">0</span></button>
   <button type="button" class="switch__tab" aria-pressed="false" data-view="mine">내 예약 <span class="mono mine-count"></span></button>
-  <button type="button" class="switch__tab" aria-pressed="false" data-view="patient">환자 프로필</button>
+  <button type="button" class="switch__tab" aria-pressed="false" data-view="me">내 비서</button>
+  <button type="button" class="switch__tab" aria-pressed="false" data-view="patient">프로필</button>
 </nav>
 
 <main class="shell" data-view="chat">
@@ -111,6 +112,7 @@
     <div class="tabs" role="tablist" aria-label="오른쪽 패널">
       <button type="button" role="tab" class="tabs__tab" id="tab-tools" aria-selected="true" aria-controls="panel-tools" data-panel="tools">툴 기록 <span class="mono tool-count">0</span></button>
       <button type="button" role="tab" class="tabs__tab" id="tab-mine" aria-selected="false" aria-controls="panel-mine" data-panel="mine" tabindex="-1">내 예약 <span class="mono mine-count"></span></button>
+      <button type="button" role="tab" class="tabs__tab" id="tab-me" aria-selected="false" aria-controls="panel-me" data-panel="me" tabindex="-1">내 비서</button>
       <button type="button" role="tab" class="tabs__tab" id="tab-patient" aria-selected="false" aria-controls="panel-patient" data-panel="patient" tabindex="-1">환자 프로필</button>
     </div>
     <section class="panel" id="panel-tools" role="tabpanel" aria-labelledby="tab-tools">
@@ -138,6 +140,16 @@
         <div class="clock__actions"><button type="submit" class="btn">도착시키기</button><span class="muted clock__hint" id="simsms-msg" role="status"></span></div>
       </form>
       <div class="mine" id="mine" aria-live="polite"><p class="empty empty--tools">아직 예약이나 문의가 없습니다.</p></div>
+    </section>
+    <section class="panel" id="panel-me" role="tabpanel" aria-labelledby="tab-me" hidden>
+      <div class="mine me">
+        <h3>기억하는 것</h3>
+        <p class="muted">대화하며 알게 된 취향과 계획입니다. 다음 대화에도 쓰이고, 언제든 지울 수 있습니다.</p>
+        <ul class="mine__list" id="memories"></ul>
+        <h3>지난 대화</h3>
+        <p class="muted" id="retain-note"></p>
+        <ul class="mine__list" id="conversations"></ul>
+      </div>
     </section>
     <section class="panel" id="panel-patient" role="tabpanel" aria-labelledby="tab-patient" hidden>
       <form class="profile" id="profile" novalidate>

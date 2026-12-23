@@ -37,6 +37,9 @@ TOOLS = {
     "join_waitlist": ("빈자리 대기 등록", "Joining the waitlist"),
     "notify_hospital": ("병원에 알리기", "Letting the clinic know"),
     "get_visit_guide": ("방문 안내 확인", "Checking the visit guide"),
+    "remember": ("기억해 두기", "Saving this for next time"),
+    "forget": ("기억에서 지우기", "Removing it from memory"),
+    "recall_past_chat": ("지난 대화 찾아보기", "Looking through past chats"),
     "escalate_red_flag": ("응급 안내 확인", "Checking urgent-care guidance"),
 }
 TOPICS = {"details": ("방문 정보", "visit information"), "hours": ("진료시간", "opening hours"), "prices": ("가격", "prices"), "homepage": ("홈페이지", "the website"),

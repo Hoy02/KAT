@@ -5,6 +5,7 @@ let pendingCards = [];  // 병원 상세 카드도 답변 아래에
 let speaksKorean = true;  // 환자가 마지막으로 쓴 말. 카드 문구와 버튼이 보내는 말을 맞춘다
 let pendingMaps = [];  // 지도 카드는 에이전트 답변 아래에 붙인다
 let trail = null;  // 진행 로그 블록: 답이 오면 접는다
+let talk = null;  // 지금 보고 있는 대화 번호
 let seq = 0, polling = false, toolNo = 0, openLabel = null, typing = null, kakaoKey = "", kakaoReady = null;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -226,7 +227,7 @@ function render(ev) {
     case "step": addStep(ev); break;
     case "text": closeTrail(ev.at); add(md(ev.text), "msg msg--agent"); flushMaps(); break;
     case "ask": add(md(ev.text), "msg msg--agent msg--ask"); break;  // 답과 카드 다음에 따로
-    case "done": closeTrail(ev.at); flushMaps(); break;  // 답변 없이 턴이 끝나도 지도는 보여 준다
+    case "done": closeTrail(ev.at); flushMaps(); if (!$("#panel-me").hidden) loadMe(); break;  // 답변 없이 턴이 끝나도 지도는 보여 준다
     case "think": addThought(ev.text); break;
     case "call": addLabel(ev.text); break;
     case "result": closeLabel(ev.text, false); break;
@@ -249,6 +250,8 @@ async function poll() {
     for (;;) {
       const r = await fetch(`/api/events?since=${seq}`);
       const d = await r.json();
+      if (talk && d.conversation !== talk) return location.reload();  // 다른 탭이나 기기에서 대화를 바꿨다
+      talk = d.conversation;
       d.events.forEach((ev) => { render(ev); seq = ev.seq + 1; });
       if (!d.busy) break;
       setBusy(true);  // 병원 알림으로 에이전트가 먼저 말하는 중에도 입력을 막는다
@@ -298,8 +301,9 @@ function setPanel(p) {
     t.setAttribute("aria-selected", on);
     t.tabIndex = on ? 0 : -1;
   });
-  for (const name of ["tools", "mine", "patient"]) $(`#panel-${name}`).hidden = p !== name;
+  for (const name of ["tools", "mine", "me", "patient"]) $(`#panel-${name}`).hidden = p !== name;
   if (p === "mine") seenMine();
+  if (p === "me") loadMe();
   history.replaceState(null, "", p === "tools" ? location.pathname : `#${p}`);  // 새로고침해도 같은 패널
 }
 
@@ -495,7 +499,37 @@ const stateLoaded = fetch("/api/state").then((r) => r.json()).then((s) => {
   $("#model").textContent = `${s.model}, effort ${s.effort}`;
   fillProfile(s.patient);
   showAccount(s.user);
+  if (s.user?.returning && $("#chat-empty")) $("#chat-empty h2").innerHTML = `${esc(s.user.name)}님, 다시 오셨네요.<br>무엇을 도와드릴까요?`;
 }).catch(() => { $("#model").textContent = "연결 안 됨"; });
+
+// ---------------------------------------------------------------- 내 비서: 기억과 지난 대화
+async function loadMe() {
+  const r = await fetch("/api/me").catch(() => null);
+  if (!r || !r.ok) return;
+  const d = await r.json(), none = (t) => `<li class="muted">${t}</li>`;
+  $("#retain-note").textContent = `대화는 암호화해 저장하고, ${d.retain_days}일 동안 쓰지 않으면 지웁니다.`;
+  $("#memories").innerHTML = d.memories.map((m) => `<li class="mine__item me__row"><span><small class="muted">${esc(m.kind_ko)}, ${esc(m.saved_on)}</small>${esc(m.content)}</span>
+    <button type="button" class="btn btn--quiet" data-forget="${m.id}" aria-label="기억 지우기: ${esc(m.content)}">지우기</button></li>`).join("") || none("아직 기억하는 것이 없습니다.");
+  $("#conversations").innerHTML = d.conversations.map((c) => `<li class="mine__item me__row"><span><small class="muted">${esc(c.updated_at.slice(0, 10))}${c.id === d.current ? ", 지금 대화" : ""}</small>${esc(c.title)}</span>
+    <span class="me__buttons">${c.id === d.current ? "" : `<button type="button" class="btn btn--quiet" data-open="${c.id}" aria-label="이어서 대화하기: ${esc(c.title)}">이어 하기</button>`}
+    <button type="button" class="btn btn--quiet" data-remove="${c.id}" aria-label="대화 지우기: ${esc(c.title)}">지우기</button></span></li>`).join("") || none("저장된 대화가 없습니다.");
+}
+
+$("#panel-me").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (!b.dataset.open && !b.dataset.sure) {  // 지우기는 되돌릴 수 없어 한 번 더 누르게 한다
+    b.dataset.sure = "1";
+    b.textContent = "정말 지우기";
+    setTimeout(() => { delete b.dataset.sure; b.textContent = "지우기"; }, 4000);
+    return;
+  }
+  const [path, id] = b.dataset.open ? ["conversations/open", b.dataset.open] : b.dataset.remove ? ["conversations/delete", b.dataset.remove] : ["memories/delete", b.dataset.forget];
+  const r = await fetch(`/api/${path}`, { method: "POST", body: JSON.stringify({ id: Number(id) }) });
+  if (!r.ok) return add(esc((await r.json()).error), "fail");
+  if (b.dataset.open || Number(b.dataset.remove) === talk) return location.reload();
+  loadMe();
+});
 
 // ---------------------------------------------------------------- 내 예약: 병원 쪽 변화를 알림으로
 const CALL_KO = { draft: "승인 전", queued: "발신 대기", calling: "통화 중", done: "통화 완료", failed: "실패", blocked: "차단", canceled: "취소", sms: "문자 문의" };
@@ -556,7 +590,7 @@ async function pollMine() {
 }
 pollMine();
 setInterval(() => { if (!document.hidden) pollMine(); }, 5000);
-if (["#patient", "#mine"].includes(location.hash)) showPanel(location.hash.slice(1));
+if (["#patient", "#mine", "#me"].includes(location.hash)) showPanel(location.hash.slice(1));
 
 stateLoaded.finally(poll); // 새로고침해도 지난 대화를 다시 그린다 (지도 카드에 키가 필요해 설정을 먼저 받는다)
 setInterval(() => { if (!document.hidden && !input.disabled) poll(); }, 2500);  // 병원 응답으로 에이전트가 먼저 말을 걸 때

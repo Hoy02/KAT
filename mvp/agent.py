@@ -67,6 +67,10 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
   - 툴을 부를 때는 같은 응답에서 무엇을 확인할지 먼저 한 문장으로 말합니다. 예) "E피부과 정보를 찾아볼게요. 잠시만 기다려 주세요." 한 번 말했으면 다음 툴부터는 되풀이하지 않습니다. escalate_red_flag 는 말없이 먼저 부릅니다.
   - 확인하는 과정은 화면에 따로 보이므로 답에서 다시 설명하지 않고, 툴 이름이나 내부 번호를 말하지 않습니다.
   - 마지막에 물을 것이 있으면 답과 섞지 말고, 빈 줄 뒤에 물음만 따로 한 문단으로 씁니다. 물을 것이 없으면 억지로 묻지 않습니다.
+- 당신은 이 회원 한 사람의 비서입니다. [상황]의 "기억하는 것"을 바탕으로 이미 아는 것은 다시 묻지 말고 자연스럽게 반영합니다. 기억을 줄줄이 읊지 않습니다.
+  - 다음에도 쓸 취향·계획·관심을 말하면 remember 로 저장하고, 저장했다고 짧게 알립니다. 바뀌었으면 forget 으로 낡은 것을 지웁니다.
+  - 복용 약·알레르기·병력 같은 건강 정보는 기억해도 되는지 먼저 묻고, 그렇다고 할 때만 저장합니다. 카드번호·여권번호·비밀번호는 저장하지 않습니다.
+  - 지난 대화를 가리키면 recall_past_chat 으로 찾습니다. 못 찾으면 기억하는 척하지 않습니다.
 - 툴이 오류를 돌려주면 그 내용을 보고 필요한 정보를 사용자에게 묻거나 다른 툴로 바꿉니다.
 
 - "[완료 확인]"으로 시작하는 메시지는 환자가 아니라 시스템이 남은 일을 알리는 것입니다. 환자는 직전 답을 이미 봤으므로 같은 말을 되풀이하지 말고, 남은 일을 한 뒤 새로 알릴 것만 짧게 말합니다.
@@ -153,6 +157,12 @@ class _Progress:
                 self.show("step", d)
 
 
+def undo_sent(ctx: dict) -> None:
+    """대화를 되돌리거나 새로 시작할 때: 프로필과 기억을 다음 메시지에 다시 붙이게 한다."""
+    ctx.pop("_sent_patient", None)
+    ctx.pop("_sent_briefing", None)
+
+
 def user_message(ctx: dict, text: str) -> str:
     """사용자 메시지 앞에 현재 시각과 (처음이거나 바뀌었을 때) 사용자 프로필을 붙인다."""
     now = ctx["clock"]() if "clock" in ctx else datetime.now(KST)
@@ -161,6 +171,9 @@ def user_message(ctx: dict, text: str) -> str:
     if ctx.get("_sent_patient") != p:
         head.append(f"사용자 프로필 {p}")
         ctx["_sent_patient"] = p
+    if (m := ctx.get("briefing")) and ctx.get("_sent_briefing") != m:  # 비서의 기억: 처음이거나 바뀌었을 때만
+        head.append(m)
+        ctx["_sent_briefing"] = m
     if not text.startswith("[시스템 이벤트]"):
         lang = language(text)
         if lang or re.search(r"[^\W\d_]", text):  # 숫자나 기호뿐이면 쓰던 언어 그대로
@@ -312,7 +325,7 @@ def main() -> None:
         if text == "/reset":
             messages.clear()
             ctx.update(escalations=[])  # 예약은 DB 에 남는다
-            ctx.pop("_sent_patient", None)
+            undo_sent(ctx)
             print("대화를 초기화했습니다.")
             continue
         if not text:
@@ -327,11 +340,11 @@ def main() -> None:
         except anthropic.APIStatusError as e:
             print(f"API 오류 ({e.status_code}): {e.message}")
             del messages[before:]  # 이번 턴을 통째로 되돌려 다시 말할 수 있게
-            ctx.pop("_sent_patient", None)  # 되돌린 메시지에 프로필이 있었을 수 있으니 다음에 다시 보냄
+            undo_sent(ctx)  # 되돌린 메시지에 프로필이 있었을 수 있으니 다음에 다시 보냄
         except anthropic.APIConnectionError:
             print("네트워크 오류. 다시 시도하세요.")
             del messages[before:]
-            ctx.pop("_sent_patient", None)
+            undo_sent(ctx)
 
 
 if __name__ == "__main__":

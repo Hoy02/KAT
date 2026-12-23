@@ -8,7 +8,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
   hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_checks, verify_queue, resolve_steps, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
-  health_profiles, consents, user_logins, users;
+  user_memories, chat_events, conversations, user_sessions, health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- ───────── 회원·동의 ─────────
@@ -70,6 +70,43 @@ CREATE TABLE health_profiles (
   CONSTRAINT fk_health_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_health_consent FOREIGN KEY (consent_id) REFERENCES consents(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 건강 정보';
+
+CREATE TABLE user_sessions (
+  token_hash    CHAR(64) PRIMARY KEY,               -- 토큰 원문은 저장하지 않는다 (sha256)
+  user_id       BIGINT UNSIGNED NOT NULL,
+  expires_at    DATETIME NOT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_session_user (user_id),
+  CONSTRAINT fk_session_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='회원 로그인 유지';
+
+CREATE TABLE conversations (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT UNSIGNED NOT NULL,
+  title         VARBINARY(400) NULL,                -- 암호화. 첫 메시지 앞부분
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_conv_user (user_id, updated_at),
+  CONSTRAINT fk_conv_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='회원의 대화. CHAT_RETAIN_DAYS 동안 쓰지 않으면 파기';
+
+CREATE TABLE chat_events (
+  conversation_id BIGINT UNSIGNED NOT NULL,
+  seq           INT UNSIGNED NOT NULL,
+  body          MEDIUMBLOB NOT NULL,                -- 암호화. 화면에 그린 이벤트 하나 (말, 로그, 카드)
+  PRIMARY KEY (conversation_id, seq),
+  CONSTRAINT fk_event_conv FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 대화 내용';
+
+CREATE TABLE user_memories (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT UNSIGNED NOT NULL,
+  kind          ENUM('preference','plan','interest','health') NOT NULL,  -- health: 따로 동의를 받은 것만
+  content       VARBINARY(1500) NOT NULL,           -- 암호화
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_memory_user (user_id),
+  CONSTRAINT fk_memory_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='민감: 비서가 기억하는 것. 회원이 보고 지울 수 있다';
 
 -- ───────── 병원 ─────────
 CREATE TABLE hospitals (

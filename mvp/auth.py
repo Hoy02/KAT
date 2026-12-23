@@ -6,6 +6,7 @@
 - 병원 관리자 계정은 /admin 의 회원가입 화면에서 만든다.
 """
 
+import hashlib
 import time
 
 import pymysql
@@ -14,6 +15,7 @@ from . import crypto, db, users
 
 MAX_FAILS, WINDOW = 5, 600
 SESSION_TTL = 8 * 3600
+MEMBER_DAYS = 30  # 회원 로그인 유지
 _fails: dict[str, list[float]] = {}
 _sessions: dict[str, dict] = {}
 
@@ -43,6 +45,30 @@ def login_member(path: str, email, password, ip: str | None = None) -> dict:
     db.run(path, "UPDATE user_logins SET last_login_at = UTC_TIMESTAMP() WHERE provider = 'email' AND subject = ?", email)
     db.audit(path, "user", row["user_id"], "login", "user_logins", email, ip)
     return users.get(path, row["user_id"])
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def open_member(path: str, uid: int) -> str:
+    """회원 로그인 유지용 토큰. DB 에는 해시만 남긴다."""
+    token = crypto.new_token()
+    db.batch(path, [("DELETE FROM user_sessions WHERE expires_at < UTC_TIMESTAMP()",),
+                    (f"INSERT INTO user_sessions (token_hash, user_id, expires_at) VALUES (?, ?, UTC_TIMESTAMP() + INTERVAL {MEMBER_DAYS} DAY)", _hash(token), uid)])
+    return token
+
+
+def member(path: str, token) -> int | None:
+    if not isinstance(token, str) or not token:
+        return None
+    r = db.one(path, "SELECT s.user_id FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND u.deleted_at IS NULL", _hash(token))
+    return r and r["user_id"]
+
+
+def close_member(path: str, token) -> None:
+    if isinstance(token, str):
+        db.run(path, "DELETE FROM user_sessions WHERE token_hash = ?", _hash(token))
 
 
 def create_staff(path: str, hid, email, password, role: str = "staff", ip: str | None = None) -> int:

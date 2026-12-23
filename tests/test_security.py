@@ -79,7 +79,7 @@ class AdminHttp(unittest.TestCase):
         ctx = {"model": "fake", "db": self.db, "log": lambda r: None, "patient": dict(web.SAMPLE_PATIENT), "escalations": []}
         with mock.patch.object(web, "make_ctx", lambda approve: ({**ctx, "approve": approve}, "x.jsonl")), \
                 mock.patch.object(web.anthropic, "Anthropic"):
-            self.s = web.Session()
+            self.s = web.Hub()
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(self.s))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"

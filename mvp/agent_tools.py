@@ -12,7 +12,7 @@ from contextvars import copy_context
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, details, homepage, hospitals, hours, partner, prices, quotes, sms, verify
+from . import assistant, db, details, homepage, hospitals, hours, partner, prices, quotes, sms, verify
 from .agent_data import AREA_ALIASES, AREA_DONGS
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -728,6 +728,31 @@ def get_visit_guide(inp, ctx):
             else "이 시점에 병원이 등록한 안내가 없습니다. 없는 안내를 지어내지 마세요."}
 
 
+def _me(ctx: dict) -> int:
+    if ctx.get("user_id") is None:
+        raise ToolError("로그인한 회원만 쓸 수 있습니다")
+    return ctx["user_id"]
+
+
+def remember(inp, ctx):
+    try:
+        m = assistant.remember(ctx["db"], _me(ctx), _str(inp, "kind"), _str(inp, "content"), inp.get("user_agreed") is True)
+    except ValueError as e:
+        raise ToolError(str(e))
+    return {"id": m["id"], "saved": m["content"], "message": "다음 대화에서도 기억합니다. 회원이 '내 비서' 화면에서 보고 지울 수 있습니다."}
+
+
+def forget(inp, ctx):
+    if not assistant.forget(ctx["db"], _me(ctx), inp.get("memory_id")):
+        raise ToolError("없는 기억입니다. [상황]의 기억 번호(#숫자)를 확인하세요")
+    return {"forgotten": True}
+
+
+def recall_past_chat(inp, ctx):
+    hits = assistant.search(ctx["db"], _me(ctx), _str(inp, "query"), ctx.get("conversation_id"))
+    return {"found": hits, "message": "지난 대화의 내용이라 가격·시간·예약 상태는 바뀌었을 수 있습니다. 지금 사실은 툴로 다시 확인하세요." if hits else "지난 대화에서 찾지 못했습니다. 기억하는 척하지 마세요."}
+
+
 def escalate_red_flag(inp, ctx):
     symptom = _str(inp, "symptom")
     bid = str(inp.get("booking_id") or "")
@@ -740,7 +765,7 @@ def escalate_red_flag(inp, ctx):
             "logged": True}
 
 
-FUNCS = {f.__name__: f for f in (search_hospitals, get_hospital_profile, show_hospital_map, get_procedure_card, plan_itinerary, get_slots,
+FUNCS = {f.__name__: f for f in (remember, forget, recall_past_chat, search_hospitals, get_hospital_profile, show_hospital_map, get_procedure_card, plan_itinerary, get_slots,
                                  request_booking, place_inquiry_call, send_inquiry_sms, list_my_bookings, get_request_status, record_call_outcome, change_or_cancel,
                                  join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, check_hospital_hours,
                                  record_hospital_hours, record_price_quote, check_hospital_prices, get_hospital_details,
@@ -886,6 +911,17 @@ TOOLS = [
     {"name": "get_hospital_messages",
      "description": "비파트너 병원(C-)과 주고받은 문자 기록을 가져온다. 병원 문자 도착 이벤트, 비파트너 예약의 리마인더, 사용자가 병원 안내를 다시 물을 때 호출한다.",
      "input_schema": _obj({"request_id": S}, ["request_id"])},
+    {"name": "remember",
+     "description": "이 회원에 대해 다음 대화에서도 쓸 내용을 하나씩 짧게 기억한다. 계속 쓰일 것만 저장한다: 원하는 방식(문자 선호, 여의사 선호), 여행·시술 계획, 관심 시술·병원. 이번 대화에서만 쓰는 것, 이미 프로필에 있는 것, 예약·가격처럼 툴로 조회되는 것, 다른 사람의 정보는 저장하지 않는다.",
+     "input_schema": _obj({"kind": {"type": "string", "enum": list(assistant.KINDS), "description": ", ".join(f"{k}={v}" for k, v in assistant.KINDS.items())},
+                           "content": {**S, "description": "한 문장 (200자 이내). 예: '전화보다 문자 문의를 선호함'"},
+                           "user_agreed": {"type": "boolean", "description": "health 일 때만. 기억해도 되는지 물어 회원이 그렇다고 답했으면 true"}}, ["kind", "content"])},
+    {"name": "forget",
+     "description": "기억 하나를 지운다. 회원이 잊어 달라고 하거나, 새로 들은 내용과 달라 낡은 기억일 때 (바뀐 내용은 지운 뒤 remember 로 새로 저장).",
+     "input_schema": _obj({"memory_id": {"type": "integer", "description": "[상황]의 기억 번호 (#숫자)"}}, ["memory_id"])},
+    {"name": "recall_past_chat",
+     "description": "이 회원의 지난 대화에서 찾는다. '지난번에 말한 병원', '저번에 알려 준 가격'처럼 이번 대화에 없는 것을 가리킬 때 쓴다.",
+     "input_schema": _obj({"query": {**S, "description": "찾을 단어 (병원 이름, 시술 등)"}}, ["query"])},
     {"name": "escalate_red_flag",
      "description": "심한 통증, 출혈, 고열, 호흡 곤란, 심한 붓기·발진 등 위험 신호가 있으면 다른 어떤 답변보다 먼저 호출해 응급 연락처와 시술 병원 연락처를 받는다. 진단하지 않는다.",
      "input_schema": _obj({"symptom": {**S, "description": "사용자가 말한 증상 그대로"},
