@@ -10,13 +10,14 @@ import json
 import os
 import re
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import anthropic
 from dotenv import load_dotenv
 
-from . import quotes
+from . import progress, quotes
 from .agent_data import SAMPLE_PATIENT
 from .agent_tools import TOOLS, execute, unfinished
 from .worker import KST
@@ -56,6 +57,10 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
   - 정한 뒤에는 call_at 으로 예약하고(지금 걸 때는 비움), 툴을 부르기 전에 이유와 시각을 한 문장으로 알립니다.
     예) "희망 날짜까지 여유가 있어서, E피부과 데스크가 덜 바쁜 내일 오후 2시 30분에 전화하도록 예약해 둘게요."
 - 예약·변경·취소·전화처럼 되돌리기 어렵거나 비용이 드는 툴은 사용자가 원한다고 확인한 뒤 호출합니다.
+- 답은 채팅 말풍선으로 나뉘어 보입니다.
+  - 툴을 부를 때는 같은 응답에서 무엇을 확인할지 먼저 한 문장으로 말합니다. 예) "E피부과 정보를 찾아볼게요. 잠시만 기다려 주세요." 한 번 말했으면 다음 툴부터는 되풀이하지 않습니다. escalate_red_flag 는 말없이 먼저 부릅니다.
+  - 확인하는 과정은 화면에 따로 보이므로 답에서 다시 설명하지 않고, 툴 이름이나 내부 번호를 말하지 않습니다.
+  - 마지막에 물을 것이 있으면 답과 섞지 말고, 빈 줄 뒤에 물음만 따로 한 문단으로 씁니다. 물을 것이 없으면 억지로 묻지 않습니다.
 - 툴이 오류를 돌려주면 그 내용을 보고 필요한 정보를 사용자에게 묻거나 다른 툴로 바꿉니다.
 
 - "[완료 확인]"으로 시작하는 메시지는 환자가 아니라 시스템이 남은 일을 알리는 것입니다. 환자는 직전 답을 이미 봤으므로 같은 말을 되풀이하지 말고, 남은 일을 한 뒤 새로 알릴 것만 짧게 말합니다.
@@ -114,6 +119,34 @@ def language(text: str) -> str | None:
     return "한국어" if ko > latin else "사용자 메시지의 외국어(한국어 아님)"
 
 
+def split_ask(text: str) -> tuple[str, str]:
+    """답 끝의 물음 문단을 떼어 낸다: (답, 추가 질문). 뗄 것이 없으면 질문은 빈 문자열."""
+    paras = re.split(r"\n\s*\n", text.strip())
+    last = paras[-1].strip()
+    if len(paras) < 2 or not re.search(r"[?？]", last) or len(last) > 400 or re.match(r"[-*•|#>]\s|\d+[.)]\s|\|", last):
+        return text, ""
+    head = re.sub(r"\n\s*(-{3,}|\*{3,})\s*$", "", "\n\n".join(paras[:-1])).strip()
+    return (head, last) if head else (text, "")
+
+
+class _Progress:
+    """한 턴의 진행 로그. 같은 줄과 같은 페이지는 한 번만 보내고, 오래 걸리는 조사가 시작되는데 아직 아무 말도 안 했으면 기다려 달라고 먼저 말한다."""
+
+    def __init__(self, show, lang: str):
+        self.show, self.lang, self.said, self.sent, self.lock = show, lang, False, set(), threading.Lock()
+
+    def __call__(self, code: str, args: dict) -> None:
+        line = progress.line(code, args, self.lang)
+        d, key = json.dumps(line, ensure_ascii=False), line.get("url", "").rstrip("/") or line["text"]
+        with self.lock:  # 진료시간과 상세 정보를 동시에 조사한다
+            if code == "research" and not self.said:
+                self.said = True
+                self.show("lead", progress.WAIT[0 if self.lang == "ko" else 1])
+            if key not in self.sent:
+                self.sent.add(key)
+                self.show("step", d)
+
+
 def user_message(ctx: dict, text: str) -> str:
     """사용자 메시지 앞에 현재 시각과 (처음이거나 바뀌었을 때) 사용자 프로필을 붙인다."""
     now = ctx["clock"]() if "clock" in ctx else datetime.now(KST)
@@ -122,8 +155,12 @@ def user_message(ctx: dict, text: str) -> str:
     if ctx.get("_sent_patient") != p:
         head.append(f"사용자 프로필 {p}")
         ctx["_sent_patient"] = p
-    if not text.startswith("[시스템 이벤트]") and (lang := language(text)):
-        head.append(f"답할 언어: {lang}")
+    if not text.startswith("[시스템 이벤트]"):
+        lang = language(text)
+        if lang or re.search(r"[^\W\d_]", text):  # 숫자나 기호뿐이면 쓰던 언어 그대로
+            ctx["ui_lang"] = "ko" if lang == "한국어" or re.search(r"[ㄱ-ㅣ]", text) else "en"  # 진행 로그의 언어
+        if lang:
+            head.append(f"답할 언어: {lang}")
     return f"[상황] {' / '.join(head)}\n{text}"
 
 
@@ -133,7 +170,7 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
     model = ctx.get("model") or DEFAULT_MODEL
     fallback = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in FALLBACK_MODELS else {}
     ctx.pop("touched", None)
-    checks = 0
+    checks, steps = 0, _Progress(show, ctx.get("ui_lang", "ko"))
     for _ in range(MAX_STEPS):
         resp = client.beta.messages.create(
             model=model,
@@ -147,11 +184,18 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             **fallback,
         )
         messages.append({"role": "assistant", "content": resp.content})  # thinking·tool_use 블록까지 그대로 보존
+        calling = resp.stop_reason == "tool_use"
+        more = unfinished(ctx) if resp.stop_reason == "end_turn" and checks < MAX_CHECKS else None
+        last = None if calling or more else next((b for b in reversed(resp.content) if b.type == "text" and b.text.strip()), None)
         for b in resp.content:
             if b.type == "thinking" and b.thinking:
                 show("think", b.thinking)
-            elif b.type == "text" and b.text.strip():
-                show("text", b.text)
+            elif b.type == "text" and b.text.strip():  # 툴을 부르며 한 말은 안내 멘트, 마지막 답은 물음을 떼어 따로
+                body, ask = split_ask(b.text) if b is last else (b.text, "")
+                show("lead" if calling else "text", body)
+                steps.said = True
+                if ask:
+                    show("ask", ask)
             elif b.type == "fallback":
                 show("info", f"{b.from_.model} 가 거절해 {b.to.model} 가 이어서 처리")
         if resp.stop_reason == "refusal":
@@ -161,7 +205,6 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             show("info", "응답이 길이 제한에 걸려 잘렸습니다. 툴은 실행하지 않았습니다.")
             return
         if resp.stop_reason != "tool_use":
-            more = unfinished(ctx) if resp.stop_reason == "end_turn" and checks < MAX_CHECKS else None
             if not more:
                 return
             checks += 1  # 답이 덜 찼는데 끝내려 함: 남은 일을 알려 이어서 하게 한다
@@ -174,8 +217,14 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             if b.type != "tool_use":
                 continue
             show("call", f"{b.name} {json.dumps(b.input, ensure_ascii=False)}")
-            out, is_err = execute(b.name, b.input, ctx)
+            steps("tool", {"name": b.name})
+            with progress.listen(steps):
+                out, is_err = execute(b.name, b.input, ctx)
             show("error" if is_err else "result", out)
+            if is_err:
+                steps("retry", {})
+            elif b.name == "search_hospitals" and (found := json.loads(out).get("hospitals")):
+                steps("count", {"n": len(found)})
             if b.name == "get_hospital_details" and not is_err:
                 show("details", out)
             if b.name == "record_price_quote" and not is_err:
@@ -187,13 +236,15 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
 
 
 # ---------------------------------------------------------------------------- CLI
-COLOR = {"think": "\033[90m", "call": "\033[36m", "result": "\033[32m", "error": "\033[31m", "info": "\033[33m", "quote": "\033[33m", "text": ""}
-LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ 결과", "error": "   ↳ 오류", "info": "ℹ️ ", "quote": "💰", "text": "🤖"}
+COLOR = {"think": "\033[90m", "call": "\033[36m", "result": "\033[32m", "error": "\033[31m", "info": "\033[33m", "quote": "\033[33m", "text": "", "lead": "", "ask": "", "step": "\033[90m"}
+LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ 결과", "error": "   ↳ 오류", "info": "ℹ️ ", "quote": "💰", "text": "🤖", "lead": "🤖", "ask": "🤖", "step": "   ·"}
 
 
 def show(kind: str, s: str) -> None:
     if kind == "details":  # 화면 카드용
         return
+    if kind == "step":
+        s = json.loads(s)["text"]
     if kind == "result" and len(s) > 400:
         s = s[:400] + " …"
     print(f"{COLOR[kind]}{LABEL[kind]} {s}\033[0m")

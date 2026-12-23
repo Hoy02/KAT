@@ -49,7 +49,7 @@ class Session:
 
     def emit(self, kind: str, text: str = "", **extra) -> None:
         with self.lock:
-            self.events.append({"seq": len(self.events), "kind": kind, "text": text, **extra})
+            self.events.append({"seq": len(self.events), "at": round(time.time(), 1), "kind": kind, "text": text, **extra})
 
     def approve(self, h: dict, req: dict) -> bool:
         self.answer.clear()

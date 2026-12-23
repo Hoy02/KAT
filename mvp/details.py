@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 
-from . import browser, db, hospitals
+from . import browser, db, hospitals, progress
 from .hours import _block, _norm_url, _pages, _plain, _quoted, _view
 from .prices import _Site
 from .schedule import KST, iso
@@ -51,7 +51,7 @@ WEB_LANG = {"en": "영어", "eng": "영어", "zh": "중국어", "cn": "중국어
             "jpn": "일본어", "ru": "러시아어", "vi": "베트남어", "th": "태국어", "mn": "몽골어"}
 KEY = r"오시는|출구|주차|원장|전문의|통역|외국어|마취|예약금|환불|휴진|parking|doctor|interpret"
 LINK_WORDS = (r"의료진|원장|doctor|staff", r"오시는|위치|진료\s*안내|location|contact|map", r"소개|about", r"예약|공지|이벤트|안내|notice|reserv|faq", r"시술|리프팅|장비|procedure")
-HYPE = re.compile(r"최고|최초|최다|유일|1위|제일|100\s*%|완벽|부작용\s*(없|제로)|안전한|검증된|명의|best|no\.?\s*1", re.I)
+HYPE = re.compile(r"최고|최초|최다|유일|1위|제일|100\s*%|완벽|부작용\s*(없|제로)|안전한|검증된|명의|유수의?\s|손꼽|top\s*\d|best|no\.?\s*1", re.I)
 
 SYSTEM = """당신은 한국 병원 홈페이지에서 방문에 필요한 정보만 조사하는 담당자입니다. 외국인 환자가 병원을 고르고 찾아가는 데 쓰입니다.
 - 주어진 홈페이지 안에서만 찾습니다. 의료진 소개, 오시는 길·진료 안내, 공지(휴진·예약 안내) 페이지를 봅니다. 자바스크립트나 이미지로 된 페이지는 view_page 로 엽니다.
@@ -205,7 +205,7 @@ def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict
         tools = [{"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 6, "max_content_tokens": 15000, "allowed_domains": [site.host]}, VIEW, SAVE]
         views, nudges, more = 0, 0, False
         for _ in range(MAX_ROUNDS):
-            resp = client.messages.create(model=model, max_tokens=6000, system=SYSTEM, tools=tools, messages=messages, cache_control={"type": "ephemeral"})
+            resp = progress.create(client, opened, model=model, max_tokens=6000, system=SYSTEM, tools=tools, messages=messages, cache_control={"type": "ephemeral"})
             messages.append({"role": "assistant", "content": resp.content})
             for k, text in _pages(resp.content).items():
                 pages[k] = pages.get(k, "") + "\n" + text
@@ -228,6 +228,8 @@ def research(client, model: str, h: dict, today, viewer=None) -> tuple[list[dict
                     for r in b.input.get("items") or []:
                         if isinstance(r, dict) and r.get("field") == "doctors" and (who := _name(str(r.get("value") or ""))):
                             named.setdefault(who, str(r.get("url") or home).strip())
+                    if b.input.get("items"):
+                        progress.step("verify", topic="details")
                     good, bad = _check(b.input, site, pages, shots, lambda items: _judge(client, model, items))
                     for g in good:
                         key = (g["field"], _name(g["value"]) if g["field"] == "doctors" else _plain(g["value"])[:12] if g["field"] in SEVERAL else "")
@@ -289,6 +291,7 @@ def due(path: str, h: dict, now: datetime) -> bool:
 def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, force: bool = False) -> None:
     if client is None or h["partner"] or not h["homepage"] or not (force or due(path, h, now)):
         return
+    progress.step("research", topic="details")
     try:
         found, chans = research(client, os.getenv("HOURS_MODEL") or model, h, now.astimezone(KST).date())
     except anthropic.APIError as e:  # 일시 오류: 시도한 것으로 치지 않는다
@@ -296,6 +299,7 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
             log({"detail_research": h["id"], "error": type(e).__name__})
         return
     save(path, h, found, chans, now)
+    progress.step("found" if found else "none", topic="details", names=[FIELDS[g["field"]][0] for g in found])
     if log:
         log({"detail_research": h["id"], "found": found, "channels": {k: v[0] for k, v in chans.items()}})
 

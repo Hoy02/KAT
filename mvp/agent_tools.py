@@ -7,6 +7,7 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
@@ -267,7 +268,8 @@ def get_hospital_details(inp, ctx):
         raise ToolError("파트너 병원의 상세 정보는 get_hospital_profile 로 확인하세요.")
     now, args = _now(ctx), (ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
     with ThreadPoolExecutor(2) as pool:  # 영업시간과 상세 정보를 함께 조사 (둘 다 필요할 때만, 환자 정보는 넘기지 않음)
-        jobs = [pool.submit(hours.ensure, ctx["db"], h, *args), pool.submit(details.ensure, ctx["db"], h, *args)]
+        # copy_context: 다른 스레드에서도 진행 로그가 이 대화로 간다
+        jobs = [pool.submit(copy_context().run, f, ctx["db"], h, *args) for f in (hours.ensure, details.ensure)]
         for j in jobs:
             j.result()
     h = _hospital(inp, ctx)

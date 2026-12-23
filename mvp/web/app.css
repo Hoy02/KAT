@@ -103,7 +103,7 @@ body { min-height: 100dvh; }
 .consents label small { grid-column: 2; font-size: var(--text-xs); }
 .consents input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
 .consents input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.phone .msg, .phone .think, .phone .fail, .phone .approve, .phone .note--push { max-width: 88%; }
+.phone .msg, .phone .fail, .phone .approve, .phone .note--push { max-width: 88%; }
 .phone .msg--user { max-width: 80%; border-radius: 20px 20px 6px 20px; }
 .phone .msg--agent { padding: var(--space-sm) var(--space-md); border-radius: 20px 20px 20px 6px; box-shadow: none; background: var(--color-paper-3); }
 .phone .approve { padding: var(--space-md); }
@@ -130,9 +130,6 @@ body { min-height: 100dvh; }
 .think { max-width: 68ch; font-size: var(--text-sm); color: var(--color-muted); }
 .think summary { cursor: pointer; width: fit-content; border-radius: var(--radius-input); }
 .think p { margin-top: var(--space-xs); padding-left: var(--space-md); border-left: 2px solid var(--color-rule); white-space: pre-wrap; }
-.callref { align-self: flex-start; display: inline-flex; gap: var(--space-xs); align-items: center; min-height: 32px; padding: 0 var(--space-sm); border: 0; border-radius: var(--radius-pill); background: var(--color-paper-3); font: 400 var(--text-sm) var(--font-outlier); color: var(--color-ink-2); cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
-.callref:hover { background: var(--color-accent-soft); }
-.callref--error { background: var(--color-rule); }
 .note { font-size: var(--text-sm); color: var(--color-muted); }
 .fail { max-width: 68ch; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-input); border: 1px solid var(--color-error); color: var(--color-error); font-size: var(--text-sm); }
 .typing { display: flex; gap: var(--space-xs); align-items: center; font-size: var(--text-sm); color: var(--color-muted); }
@@ -168,7 +165,7 @@ body { min-height: 100dvh; }
 /* the signature: tool calls as pharmacy labels */
 .labels { flex: 1; overflow-y: auto; margin: 0; padding: var(--space-xs) var(--space-lg) var(--space-lg); list-style: none; display: grid; align-content: start; gap: var(--space-md); }
 .label { position: relative; padding: var(--space-md); border-radius: var(--radius-input); background: var(--color-paper); box-shadow: var(--shadow-lift); font-family: var(--font-outlier); font-size: var(--text-sm); scroll-margin: var(--space-lg); transition: box-shadow var(--dur-short) var(--ease-out); }
-.label:target, .label.is-flash { box-shadow: 0 0 0 2px var(--color-accent), var(--shadow-lift); }
+.label:target { box-shadow: 0 0 0 2px var(--color-accent), var(--shadow-lift); }
 .label__head { display: flex; justify-content: space-between; gap: var(--space-sm); align-items: baseline; }
 .label__name { font-weight: 500; font-size: var(--text-md); color: var(--color-ink); overflow-wrap: anywhere; }
 .label__no { color: var(--color-muted); }
@@ -194,6 +191,17 @@ body { min-height: 100dvh; }
 .simsms input:focus-visible, .simsms textarea:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .simsms__ref input { max-width: 8rem; font-family: var(--font-outlier); }
 .approve__sms { white-space: pre-wrap; }
+
+/* 진행 로그: 진행 중에는 마지막 줄의 점이 깜박이고, 끝나면 접힌다 */
+.trail { flex: none; align-self: flex-start; max-width: 88%; padding-left: var(--space-2xs); font-size: var(--text-sm); color: var(--color-muted); }
+.trail summary { width: fit-content; min-height: 28px; cursor: pointer; border-radius: var(--radius-input); }
+.trail summary:hover { color: var(--color-ink); }
+.trail ol { margin: var(--space-2xs) 0 0; padding: 0; list-style: none; }
+.trail li { position: relative; padding: var(--space-3xs) 0 var(--space-xs) var(--space-md); line-height: 1.45; overflow-wrap: anywhere; }
+.trail li::before { content: ""; position: absolute; left: 0; top: 0.6em; width: 7px; height: 7px; border-radius: 50%; background: var(--color-muted); }
+.trail li:not(:last-child)::after { content: ""; position: absolute; left: 3px; top: calc(0.6em + 10px); bottom: calc(-0.6em + 3px); width: 1px; background: var(--color-rule); }
+.trail.is-live li:last-child { color: var(--color-ink); }
+.trail.is-live li:last-child::before { background: var(--color-ink); animation: pulse 1.2s var(--ease-in-out) infinite; }
 
 /* 병원 상세 카드 */
 .detailcard { flex: none; align-self: flex-start; width: min(100%, 28rem); display: grid; gap: var(--space-xs); padding: var(--space-md); border-radius: var(--radius-input); background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); font-size: var(--text-sm); }
@@ -290,10 +298,7 @@ body { min-height: 100dvh; }
 .phone .msg--user { background: var(--color-ink); transform-origin: 100% 100%; animation: bubble 460ms var(--ease-spring) both; }
 .phone .msg--agent { background: var(--color-paper); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.06); transform-origin: 0 100%; animation: bubble 520ms var(--ease-spring) both; }
 @keyframes bubble { from { opacity: 0; transform: translateY(12px) scale(0.85); } }
-.phone .think, .phone .note, .phone .fail, .phone .callref { animation: rise 380ms var(--ease-out) both; }
-.phone .callref { background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); transition: transform 260ms var(--ease-spring), background-color var(--dur-micro) var(--ease-out); }
-.phone .callref:hover { transform: translateY(-1px); }
-.phone .callref--error { animation: rise 380ms var(--ease-out) both, shake 360ms 380ms var(--ease-out); }
+.phone .note, .phone .fail, .phone .trail { animation: rise 380ms var(--ease-out) both; }
 .phone .note--push { border-radius: 16px; background: var(--color-paper); box-shadow: 0 6px 20px -12px oklch(0% 0 0 / 0.35), 0 0 0 1px var(--color-rule); animation: drop 620ms var(--ease-spring) both; }
 @keyframes drop { from { opacity: 0; transform: translateY(-16px) scale(0.96); } }
 .phone .mapcard { border-radius: 18px; animation: pop 520ms var(--ease-spring) both; }

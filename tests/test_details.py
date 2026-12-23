@@ -6,6 +6,7 @@ from datetime import date, datetime
 from types import SimpleNamespace as NS
 
 from mvp import db, details, sms
+from mvp import progress
 from mvp.agent import language, run_turn
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
@@ -64,6 +65,32 @@ class Language(unittest.TestCase):
     def test_hospital_name_does_not_decide(self):
         for text, want in (("Tell me about E피부과", "사용자 메시지의 외국어(한국어 아님)"), ("E피부과 상세정보 알려줘", "한국어"), ("E피부과について教えて", None), ("123", None)):
             self.assertEqual(language(text), want, text)
+
+
+class Progress(unittest.TestCase):
+    def test_stream_reports_pages_live(self):
+        block = NS(type="server_tool_use", name="web_fetch", input={"url": DOC})
+        save = NS(type="tool_use", name="save_details")
+        evs = [NS(type="content_block_stop", content_block=block), NS(type="content_block_start", content_block=save)]
+
+        class Stream(list):
+            __enter__ = lambda s: s
+            __exit__ = lambda s, *a: None
+            get_final_message = lambda s: "끝"
+        client = NS(messages=NS(stream=lambda **kw: Stream(evs), create=lambda **kw: "그냥"))
+        self.assertEqual(progress.create(client), "그냥", "듣는 곳이 없으면 스트리밍하지 않는다")
+        got = []
+        with progress.listen(lambda code, a: got.append(progress.line(code, a, "ko"))):
+            self.assertEqual(progress.create(client, [{"links": [("의료진 소개", DOC + "/")]}]), "끝")
+        self.assertEqual(got, [{"text": "페이지 읽기: 의료진 소개", "url": DOC}, {"text": "방문 정보: 읽은 내용 정리"}])
+
+    def test_every_tool_has_a_line(self):
+        from mvp.agent_tools import TOOLS
+        self.assertEqual({t["name"] for t in TOOLS}, set(progress.TOOLS))
+
+    def test_hype(self):
+        for s in ("2024 전국 리프팅 TOP 10", "국내 유수 병원 근무"):
+            self.assertTrue(details.HYPE.search(s), s)
 
 
 class Research(unittest.TestCase):
@@ -161,6 +188,17 @@ class Flow(unittest.TestCase):
         run_turn(chat, [{"role": "user", "content": "알려줘"}], self.ctx, lambda k, s: seen.append((k, s)))
         card = json.loads(next(s for k, s in seen if k == "details"))
         self.assertEqual(card["name"], "E피부과")
+        kinds = [k for k, _ in seen]
+        self.assertLess(kinds.index("lead"), kinds.index("result"), "모델이 말없이 조사를 시작하면 기다려 달라고 먼저 말한다")
+        lines = [json.loads(s) for k, s in seen if k == "step"]
+        self.assertIn({"text": "페이지 열기: doctor", "url": DOC}, lines)
+        self.assertTrue(any(x["text"].startswith("방문 정보 확인함 (") for x in lines), lines)
+        self.assertEqual(len(lines), len({x["text"] for x in lines}), "같은 줄은 한 번만")
+        seen.clear()
+        turns += [NS(stop_reason="tool_use", content=[NS(type="tool_use", id="2", name="get_hospital_details", input={"hospital_id": 305})]),
+                  NS(stop_reason="end_turn", content=[NS(type="text", text="ok")])]
+        run_turn(chat, [{"role": "user", "content": "다시"}], self.ctx, lambda k, s: seen.append((k, s)))
+        self.assertNotIn("lead", [k for k, _ in seen], "저장된 것으로 바로 답하면 기다리라고 하지 않는다")
 
 
 if __name__ == "__main__":

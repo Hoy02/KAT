@@ -4,6 +4,7 @@ const stream = $("#stream"), labels = $("#labels"), input = $("#input"), send = 
 let pendingCards = [];  // 병원 상세 카드도 답변 아래에
 let speaksKorean = true;  // 환자가 마지막으로 쓴 말. 카드 문구와 버튼이 보내는 말을 맞춘다
 let pendingMaps = [];  // 지도 카드는 에이전트 답변 아래에 붙인다
+let trail = null;  // 진행 로그 블록: 답이 오면 접는다
 let seq = 0, polling = false, toolNo = 0, openLabel = null, typing = null, kakaoKey = "", kakaoReady = null;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -61,7 +62,8 @@ function setBusy(on) {
   if (on && !typing) {
     typing = document.createElement("div");
     typing.className = "typing";
-    typing.innerHTML = "<span></span><span></span><span></span><em>에이전트가 생각하는 중</em>";
+    typing.innerHTML = "<span></span><span></span><span></span><em></em>";
+    typing.querySelector("em").textContent = speaksKorean ? "답변을 준비하고 있어요" : "Working on it";
     stream.append(typing);
     stream.scrollTop = stream.scrollHeight;
   } else if (!on && typing) {
@@ -93,10 +95,42 @@ function addLabel(text) {
     <div class="label__stub"><span class="stamp stamp--wait">실행 중</span><div class="label__result"></div></div>`;
   labels.append(li);
   labels.scrollTop = labels.scrollHeight;
-  const ref = add(`${esc(name)} 호출 #${toolNo}`, "callref", "button");
-  ref.type = "button";
-  ref.dataset.tool = toolNo;
   openLabel = li;
+}
+
+// 판단 요약은 환자 대화가 아니라 툴 기록에 남긴다
+function addThought(text) {
+  $("#tools-empty")?.remove();
+  const li = document.createElement("li");
+  li.innerHTML = `<details class="think"><summary>판단 요약</summary><p>${esc(text)}</p></details>`;
+  labels.append(li);
+  labels.scrollTop = labels.scrollHeight;
+}
+
+// 진행 로그: 한 턴의 확인 과정을 한 블록에 한 줄씩. 진행 중에는 펼쳐 두고, 답이 오면 "확인 과정 N단계"로 접는다
+function addStep(ev) {
+  let d;
+  try { d = JSON.parse(ev.text); } catch { return; }
+  if (!trail) {
+    const el = add(`<summary></summary><ol></ol>`, "trail is-live", "details");
+    el.open = true;
+    trail = { el, from: ev.at, n: 0 };
+  }
+  trail.n += 1;
+  trail.el.querySelector("summary").textContent = speaksKorean ? "확인하고 있어요" : "Checking";
+  const li = document.createElement("li");
+  li.innerHTML = /^https?:\/\//.test(d.url || "") ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.text)}</a>` : esc(d.text);
+  trail.el.querySelector("ol").append(li);
+  stream.scrollTop = stream.scrollHeight;
+}
+
+function closeTrail(at) {
+  if (!trail) return;
+  const sec = Math.max(1, Math.round(at - trail.from));
+  trail.el.classList.remove("is-live");
+  trail.el.open = false;
+  trail.el.querySelector("summary").textContent = speaksKorean ? `확인 과정 ${trail.n}단계, ${sec}초` : `${trail.n} steps, ${sec}s`;
+  trail = null;
 }
 
 function closeLabel(out, isError) {
@@ -114,10 +148,6 @@ function closeLabel(out, isError) {
     `<details><summary>${esc(String(summary).slice(0, 160))}</summary><pre>${esc(pretty)}</pre></details>`;
   if (!isError && openLabel.querySelector(".label__name").textContent === "show_hospital_map") {
     try { pendingMaps.push(JSON.parse(out)); } catch { /* 결과가 JSON 이 아니면 카드 없이 */ }
-  }
-  if (isError) {
-    const ref = stream.querySelector(`.callref[data-tool="${openLabel.id.slice(5)}"]`);
-    ref?.classList.add("callref--error");
   }
   openLabel = null;
 }
@@ -185,9 +215,17 @@ function render(ev) {
       speaksKorean = (ev.text.match(/[가-힣]/g) || []).length > (ev.text.match(/[A-Za-z]/g) || []).length;
       add(esc(ev.text), "msg msg--user");
       break;
-    case "text": add(md(ev.text), "msg msg--agent"); flushMaps(); break;
-    case "done": flushMaps(); break;  // 답변 없이 턴이 끝나도 지도는 보여 준다
-    case "think": add(`<summary>판단 요약</summary><p>${esc(ev.text)}</p>`, "think", "details"); break;
+    case "lead": {  // 툴을 부르며 하는 안내 멘트. 로그가 막 시작했으면 그 위에, 한참 진행된 뒤면 로그를 접고 아래에
+      if (trail && trail.n > 2) closeTrail(ev.at);
+      const el = add(md(ev.text), "msg msg--agent");
+      if (trail) stream.insertBefore(el, trail.el);
+      break;
+    }
+    case "step": addStep(ev); break;
+    case "text": closeTrail(ev.at); add(md(ev.text), "msg msg--agent"); flushMaps(); break;
+    case "ask": add(md(ev.text), "msg msg--agent msg--ask"); break;  // 답과 카드 다음에 따로
+    case "done": closeTrail(ev.at); flushMaps(); break;  // 답변 없이 턴이 끝나도 지도는 보여 준다
+    case "think": addThought(ev.text); break;
     case "call": addLabel(ev.text); break;
     case "result": closeLabel(ev.text, false); break;
     case "error": closeLabel(ev.text, true); break;
@@ -246,14 +284,7 @@ input.addEventListener("keydown", (e) => {
 input.addEventListener("input", () => { input.style.height = ""; input.style.height = `${input.scrollHeight}px`; });
 stream.addEventListener("click", (e) => {
   const chip = e.target.closest(".chip");
-  if (chip) return say(chip.textContent);
-  const ref = e.target.closest(".callref");
-  if (!ref) return;
-  const li = document.getElementById(`tool-${ref.dataset.tool}`);
-  showPanel("tools");
-  li.scrollIntoView({ block: "nearest" });
-  li.classList.add("is-flash");
-  setTimeout(() => li.classList.remove("is-flash"), 1200);
+  if (chip) say(chip.textContent);
 });
 
 const aside = $(".pane--tools"), narrow = () => matchMedia("(max-width: 60rem)").matches;

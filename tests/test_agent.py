@@ -7,7 +7,7 @@ from datetime import date, datetime
 from types import SimpleNamespace as NS
 
 from mvp import db, hospitals
-from mvp.agent import run_turn
+from mvp.agent import run_turn, split_ask, user_message
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.worker import KST
@@ -214,11 +214,27 @@ class Loop(unittest.TestCase):
         ctx = {"db": fresh(), "today": TODAY, "patient": SAMPLE_PATIENT, "log": logged.append, "bookings": []}
         messages = [{"role": "user", "content": "리쥬란이 뭐야?"}]
         run_turn(client, messages, ctx, lambda k, s: seen.append(k))
-        self.assertEqual(seen, ["call", "result", "text"])
+        self.assertEqual(seen, ["call", "step", "result", "text"])
         self.assertEqual(messages[2]["content"][0]["tool_use_id"], "t1")
         self.assertEqual(logged[0]["tool"], "get_procedure_card")
         self.assertEqual(client.sent[0]["model"], "claude-opus-5-5")
         self.assertEqual(len(messages), 4)  # user, assistant(tool_use), user(tool_result), assistant(text)
+
+    def test_split_ask(self):
+        self.assertEqual(split_ask("10시부터 진료합니다.\n\n- 주차 가능\n\n문자로 물어볼까요?"), ("10시부터 진료합니다.\n\n- 주차 가능", "문자로 물어볼까요?"))
+        self.assertEqual(split_ask("답입니다.\n\n---\n\nShall I text them?"), ("답입니다.", "Shall I text them?"))
+        for whole in ("문자를 보낼까요?", "정보입니다.\n\n확인했습니다.", "고르세요.\n\n- 오늘 갈까요?\n- 내일 갈까요?"):
+            self.assertEqual(split_ask(whole), (whole, ""))
+
+    def test_bubbles(self):
+        tool = NS(type="tool_use", id="t1", name="없는툴", input={})
+        client = FakeClient([NS(content=[NS(type="text", text="찾아볼게요.\n\n괜찮죠?"), tool], stop_reason="tool_use"),
+                             NS(content=[NS(type="text", text="답입니다.\n\n예약할까요?")], stop_reason="end_turn")])
+        seen, ctx = [], {"today": TODAY, "patient": SAMPLE_PATIENT, "log": lambda r: None}
+        run_turn(client, [{"role": "user", "content": user_message(ctx, "Tell me about E피부과")}], ctx, lambda k, s: seen.append((k, s)))
+        self.assertEqual([k for k, _ in seen], ["lead", "call", "step", "error", "step", "text", "ask"])
+        self.assertEqual((seen[0][1], seen[-1][1]), ("찾아볼게요.\n\n괜찮죠?", "예약할까요?"), "안내 멘트는 나누지 않는다")
+        self.assertEqual(json.loads(seen[2][1])["text"], "Checking", "영어로 물으면 로그도 영어, 내부 이름은 보이지 않는다")
 
     def test_model_choice_and_fallback(self):
         done = NS(content=[NS(type="text", text="ok")], stop_reason="end_turn")

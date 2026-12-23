@@ -19,7 +19,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import browser, db, hospitals, quotes
+from . import browser, db, hospitals, progress, quotes
 from .hours import _block, _norm_url, _pages, _plain, _view
 from .schedule import KST, iso
 
@@ -218,7 +218,7 @@ def research(client, model: str, h: dict, proc: str, today: date, viewer=None) -
     own, viewer = viewer is None, viewer or browser.Viewer(key=KEY, links=LINKS)
     try:
         for _ in range(MAX_ROUNDS):
-            resp = client.messages.create(model=model, max_tokens=5000, system=SYSTEM.format(proc=proc), tools=tools, messages=messages,
+            resp = progress.create(client, opened, model=model, max_tokens=5000, system=SYSTEM.format(proc=proc), tools=tools, messages=messages,
                                           cache_control={"type": "ephemeral"})
             messages.append({"role": "assistant", "content": resp.content})
             for k, text in _pages(resp.content).items():  # 브라우저로 본 글자와 합친다
@@ -246,6 +246,8 @@ def research(client, model: str, h: dict, proc: str, today: date, viewer=None) -
                             raise browser.BrowserError("페이지를 더 열 수 없습니다. 지금까지 본 것으로 save_prices 를 호출하세요")
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": _view(viewer, b.input, site, pages, shots, opened)})
                         continue
+                    if b.input.get("items"):
+                        progress.step("verify", topic="prices")
                     good, bad = _check(b.input, proc, today, site, pages, shots, lambda s, q: _reread(client, model, proc, s, q))
                     kept = good or kept
                     if bad and nudges < MAX_NUDGES:
@@ -296,6 +298,7 @@ def ensure(path: str, h: dict, proc: str, client, model: str, now: datetime, log
     """필요하면 홈페이지를 조사해 저장한다. 새로 저장한 가격 수."""
     if client is None or h["partner"] or not h["homepage"] or not (force or due(path, h, proc, now)):
         return 0
+    progress.step("research", topic="prices")
     try:
         found = research(client, os.getenv("HOURS_MODEL") or model, h, proc, now.astimezone(KST).date())
     except anthropic.APIError as e:  # 일시 오류: 시도한 것으로 치지 않는다
@@ -303,6 +306,7 @@ def ensure(path: str, h: dict, proc: str, client, model: str, now: datetime, log
             log({"price_research": h["id"], "error": type(e).__name__})
         return 0
     n = save(path, h["id"], proc, found, now)
+    progress.step("found" if found else "none", topic="prices")
     db.run(path, "INSERT INTO price_checks (hospital_id, procedure_id, found, tried_at) SELECT ?, id, ?, ? FROM procedures WHERE name_ko = ? "
                  "ON DUPLICATE KEY UPDATE found = ?, tried_at = ?", h["id"], len(found), iso(now), proc, len(found), iso(now))
     if log:

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import browser, db, hospitals
+from . import browser, db, hospitals, progress
 from .schedule import KST, iso
 
 FRESH = timedelta(days=90)      # 이보다 오래된 조사 결과는 다시 확인
@@ -269,6 +269,8 @@ def _view(viewer, inp, hosts: set[str], pages: dict, shots: dict, opened: list[d
     url, part = str((inp or {}).get("url") or "").strip(), (inp or {}).get("part")
     if _norm_url(url).split("/")[0] not in hosts:
         raise browser.BrowserError("홈페이지, 검색 결과, 읽은 페이지에 나온 사이트만 열 수 있습니다")
+    if not any(o["url"] == url for o in opened):  # 같은 페이지의 다른 화면을 볼 때는 다시 알리지 않는다
+        progress.step("open", page=progress.page(url, opened), url=url)
     d = viewer.view(url, part if type(part) is int and part > 0 else None)
     keys = {_norm_url(d["url"]), _norm_url(d["final_url"])}
     for k in keys:
@@ -297,7 +299,7 @@ def research(client, model: str, h: dict, today, viewer=None) -> list[dict]:
     own, viewer = viewer is None, viewer or browser.Viewer()
     try:
         for _ in range(MAX_ROUNDS):
-            resp = client.messages.create(model=model, max_tokens=4000, system=SYSTEM, tools=TOOLS, messages=messages,
+            resp = progress.create(client, opened, model=model, max_tokens=4000, system=SYSTEM, tools=TOOLS, messages=messages,
                                           cache_control={"type": "ephemeral"})
             messages.append({"role": "assistant", "content": resp.content})
             pages.update(_pages(resp.content))
@@ -320,6 +322,8 @@ def research(client, model: str, h: dict, today, viewer=None) -> list[dict]:
                             raise browser.BrowserError("페이지를 더 열 수 없습니다. 지금까지 본 것으로 save_hours 를 호출하세요")
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": _view(viewer, b.input, hosts, pages, shots, opened)})
                         continue
+                    if b.input.get("sources"):
+                        progress.step("verify", topic="hours")
                     found = _check(b.input, pages, shots, lambda s, q: _reread(client, model, s, q))
                     if not found and nudges < 3 and (more := _untried(h, opened, views)):
                         nudges += 1
@@ -346,6 +350,7 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
     """영업시간을 모르거나 오래됐으면 조사해 저장하고, 새로 읽은 병원 정보를 돌려준다. 조사할 수 없으면 h 그대로."""
     if client is None or not (force or due(h, now)):
         return h
+    progress.step("research", topic="hours")
     try:
         found = research(client, os.getenv("HOURS_MODEL") or model, h, now.astimezone(KST).date())
     except anthropic.APIError as e:  # 일시 오류: 시도한 것으로 치지 않아 다음에 다시 조사한다
@@ -359,6 +364,7 @@ def ensure(path: str, h: dict, client, model: str, now: datetime, log=None, forc
              evidence=" / ".join(s["quote"] for s in found), open_holidays=all(s["open_holidays"] for s in found))
     else:
         _mark_not_found(path, h["id"], now)
+    progress.step("found" if days else "none", topic="hours")
     if log:
         log({"hours_research": h["id"], "sources": [{"url": s["url"], "quote": s["quote"]} for s in found], "saved": bool(days)})
     return {**h, "hours": hospitals.get(path, h["id"])["hours"]}
