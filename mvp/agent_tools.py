@@ -6,10 +6,11 @@
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, hospitals, hours, partner, prices, quotes, sms
+from . import db, details, hospitals, hours, partner, prices, quotes, sms
 from .agent_data import AREA_ALIASES
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -258,6 +259,47 @@ def get_hospital_profile(inp, ctx):
                            "방문 전에 바뀔 수 있다고 알리세요. missing 이 있으면 그 항목은 '아직 확인 안 됨'이라고 말하고, 원하면 그것만 문의합니다. "
                            "의료진·예약 시간은 place_inquiry_call 로 문의해야 합니다."}
     return {**_summary(h, ctx), **h["profile"]}
+
+
+def get_hospital_details(inp, ctx):
+    h = _hospital(inp, ctx)
+    if h["partner"]:
+        raise ToolError("파트너 병원의 상세 정보는 get_hospital_profile 로 확인하세요.")
+    now, args = _now(ctx), (ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
+    with ThreadPoolExecutor(2) as pool:  # 영업시간과 상세 정보를 함께 조사 (둘 다 필요할 때만, 환자 정보는 넘기지 않음)
+        jobs = [pool.submit(hours.ensure, ctx["db"], h, *args), pool.submit(details.ensure, ctx["db"], h, *args)]
+        for j in jobs:
+            j.result()
+    h = _hospital(inp, ctx)
+    d = details.view(ctx["db"], h)
+    prices = quotes.known(ctx["db"], h["id"], now)
+    return {**{k: v for k, v in _summary(h, ctx).items() if k not in ("procedures", "interpreter")}, "homepage": h["homepage"] or None, **d,
+            **({"known_prices": prices} if prices else {}),
+            "message": "facts 와 known_prices 에 있는 것만 말하고 확인일을 밝히세요. missing 과 not_checked_here 는 '아직 확인하지 못했다'고 솔직하게 알리고, "
+                       "missing 은 병원에 한 번에 물어볼 수 있다고 제안하세요. 링크와 버튼은 화면 카드에 나오므로 주소를 다시 적지 않습니다."
+                       + ("" if h["homepage"] else " 이 병원은 홈페이지 주소가 등록되어 있지 않아 조사하지 못했습니다.")}
+
+
+def record_hospital_fact(inp, ctx):
+    rid = _str(inp, "request_id")
+    r = _call_request(ctx, rid)
+    field, value, said = _str(inp, "field"), _str(inp, "value")[:600], inp.get("quotes")
+    if field not in details.FIELDS:
+        raise ToolError(f"field 는 {', '.join(details.FIELDS)} 중 하나입니다")
+    if not isinstance(said, list) or not said or not all(isinstance(q, str) and q.strip() for q in said):
+        raise ToolError("quotes 에 병원이 말한 문구를 그대로 넣으세요")
+    try:
+        spoken = quotes._spoken(quotes.talk(ctx["db"], r["id"]), said)
+    except ValueError as e:
+        raise ToolError(str(e))
+    if details._extra_numbers(value, " ".join(t + " " + asked for t, asked in spoken)):
+        raise ToolError("value 의 숫자가 병원의 말에 없습니다. 병원이 말한 대로만 적으세요")
+    by_sms = any(hours.squash(said[0]) in hours.squash(m["content"]) for m in sms.thread(ctx["db"], rid) if m["direction"] == "in")
+    details.put(ctx["db"], r["hospital_id"], field, quotes._clean(value, ctx["patient"]), quotes._clean(" / ".join(said), ctx["patient"]),
+                "sms" if by_sms else "call", _now(ctx))
+    left = details.view(ctx["db"], hospitals.get(ctx["db"], r["hospital_id"]))["missing"]
+    return {"request_id": rid, "hospital": r["name"], "saved": details.FIELDS[field][0], "still_missing": [m["name"] for m in left],
+            "message": "저장했습니다. 다음 환자에게도 확인일과 함께 안내됩니다."}
 
 
 def show_hospital_map(inp, ctx):
@@ -643,7 +685,8 @@ def escalate_red_flag(inp, ctx):
 FUNCS = {f.__name__: f for f in (search_hospitals, get_hospital_profile, show_hospital_map, get_procedure_card, plan_itinerary, get_slots,
                                  request_booking, place_inquiry_call, send_inquiry_sms, list_my_bookings, get_request_status, record_call_outcome, change_or_cancel,
                                  join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, check_hospital_hours,
-                                 record_hospital_hours, record_price_quote, check_hospital_prices, escalate_red_flag)}
+                                 record_hospital_hours, record_price_quote, check_hospital_prices, get_hospital_details,
+                                 record_hospital_fact, escalate_red_flag)}
 
 
 def execute(name: str, inp: dict, ctx: dict) -> tuple[str, bool]:
@@ -677,6 +720,15 @@ TOOLS = [
     {"name": "get_hospital_profile",
      "description": "병원이 직접 등록한 가격·패키지·담당 의료진·유의사항·준비물·취소 정책·예약 전 필요한 항목을 가져온다. 비파트너 병원이면 이미 확인해 둔 가격(known_prices)을 준다. 특정 병원의 가격, 누가 시술하는지, 준비물, 취소 규정을 물을 때, 그리고 파트너 병원에 예약하거나 비파트너 병원에 가격을 문의하기 전에 반드시 호출한다. 여기 있는 정보로 답할 수 있으면 전화하지 않는다.",
      "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},
+    {"name": "get_hospital_details",
+     "description": "비파트너 병원의 상세 정보(오시는 길·출입구, 주차, 의료진과 경력, 주요 시술, 진료시간, 임시 휴진, 예약·상담 링크, 통역·마취·결제·예약금)를 가져온다. 저장된 것이 없으면 그 병원 홈페이지에서 조사한다(1~2분 걸릴 수 있음). 사용자가 어떤 병원인지, 병원에 대해 알려 달라고 하거나 의료진·주차·통역·예약 방법을 물을 때 호출한다. 화면에 링크와 '병원에 물어보기' 버튼이 있는 카드가 뜬다.",
+     "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},
+    {"name": "record_hospital_fact",
+     "description": "비파트너 병원이 통화나 문자로 답한 병원 정보(주차, 통역, 마취, 결제, 예약금 등)를 저장한다. 다음 환자에게도 쓰이므로 병원이 실제로 한 말만 넣는다. 통화 기록이나 병원 문자에 이런 답이 있으면 사용자에게 알리기 전에 항목마다 한 번씩 호출한다. 가격은 record_price_quote, 진료시간은 record_hospital_hours 를 쓴다.",
+     "input_schema": _obj({"request_id": {**S, "description": "C-숫자"},
+                           "field": {"type": "string", "enum": list(details.FIELDS), "description": ", ".join(f"{k}={v[0]}" for k, v in details.FIELDS.items())},
+                           "value": {**S, "description": "병원 답을 사실만 짧게 정리한 한국어. 안 된다고 했으면 그것도 적는다 (예: '통역 없음')"},
+                           "quotes": {"type": "array", "items": S, "description": "근거가 되는 병원의 말을 그대로 옮긴 문구들"}}, ["request_id", "field", "value", "quotes"])},
     {"name": "show_hospital_map",
      "description": "병원 위치를 지도로 보여 준다. 사용자가 병원이 어디인지, 위치·주소·가는 길을 물을 때 호출한다. 사용자 화면에 카카오맵 지도 카드(마커, 길찾기 링크)가 뜬다.",
      "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},
@@ -710,7 +762,7 @@ TOOLS = [
                            "fallback_sms": {**S, "description": "병원이 끝내 전화를 받지 않을 때 대신 보낼 문자 (500자 이내, 한국어, send_inquiry_sms 와 같은 규칙). 전화 승인 때 사용자가 함께 확인한다"}},
                           ["hospital_id", "procedure", "slots"])},
     {"name": "send_inquiry_sms",
-     "description": "비파트너 병원에 서비스 번호로 문자 문의(가격, 예약 가능 시간, 통역, 예약 요청)를 보낸다. 급하지 않거나, 영업시간 밖이거나, 사용자가 문자를 원하거나, 질문이 간단할 때 전화 대신 쓴다. 보내기 전에 앱에서 사용자가 문안을 확인한다. 병원 답장은 '병원 문자 도착' 이벤트로 온다. 병원이 읽으므로 한국어 존댓말로 쓰고, 외국인 환자 대신 보내는 AI 컨시어지라고 밝힌다. 환자 전화번호·이메일·건강 정보는 넣지 않는다.",
+     "description": "비파트너 병원에 서비스 번호로 문자 문의(가격, 예약 가능 시간, 통역, 예약 요청)를 보낸다. 급하지 않거나, 영업시간 밖이거나, 사용자가 문자를 원하거나, 질문이 간단할 때 전화 대신 쓴다. 보내기 전에 앱에서 사용자가 문안을 확인한다. 병원 답장은 '병원 문자 도착' 이벤트로 온다. 병원이 읽으므로 한국어 존댓말로 쓰고, 외국인 환자 대신 보내는 AI 컨시어지라고 밝힌다. 병원 정보의 빈칸(통역, 결제 등)만 물을 때는 procedure 에 '상담'을 넣고 질문에 번호를 붙여 한 번에 묻는다. 환자 전화번호·이메일·건강 정보는 넣지 않는다.",
      "input_schema": _obj({"hospital_id": HID, "procedure": S, "shots": SHOTS,
                            "content": {**S, "description": "병원에 보낼 문자 (500자 이내, 한국어). 울쎄라 가격을 물으면 총액, 몇 샷 기준인지, 부가세 포함 여부, 추가 비용을 한 번에 묻는다. 희망 날짜·시간이 있으면 넣는다"}},
                           ["hospital_id", "procedure", "content"])},

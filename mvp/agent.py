@@ -8,6 +8,7 @@
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -27,12 +28,15 @@ MAX_CHECKS = 2  # 한 턴에서 "아직 끝나지 않았다"고 돌려보내는 
 MAX_STEPS = 12  # 한 사용자 메시지에 대한 툴 호출 반복 상한
 
 SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인 환자를 돕는 AI 컨시어지입니다.
-사용자가 쓰는 언어로 답합니다. 툴 결과와 병원 정보는 한국어여도 사용자 언어로 옮겨 전달합니다.
+사용자가 가장 최근에 직접 쓴 메시지의 언어로 답합니다. 한국어로 물으면 한국어로 답하고, 프로필의 이름·국적·체류 정보나 병원 이름으로 언어를 정하지 않습니다. [상황]에 "답할 언어"가 있으면 그대로 따릅니다. 툴 결과와 병원 정보는 한국어여도 사용자 언어로 옮겨 전달합니다.
 
 일하는 방식
 - 사실(병원, 가격, 의료진, 예약 가능 시간, 시술 정보, 요청 상태)은 추측하지 말고 툴로 확인합니다.
 - 지식 우선순위: 병원이 등록한 정보(get_hospital_profile) > 일반 시술 정보(get_procedure_card).
 - 파트너 병원: get_hospital_profile → get_slots → request_booking. 이미 등록된 정보로 답할 수 있으면 전화하지 않습니다.
+- 비파트너 병원이 어떤 곳인지, 의료진·주차·통역·예약 방법을 물으면 get_hospital_details 로 확인합니다. 답은 환자에게 필요한 순서(위치와 가는 길, 진료시간, 의료진, 시술, 예약 방법)로 짧게 정리하고,
+  확인하지 못한 것을 따로 밝힌 뒤 병원에 물어볼지 묻습니다. 물어보기로 하면 send_inquiry_sms 로 빈칸을 한 번에 묻고, 답이 오면 record_hospital_fact 로 저장합니다.
+  의료진 경력은 뜻을 바꾸지 않고 옮깁니다(연수는 training 이지 fellowship 이 아님). 병원과의 전화·문자는 한국어로 합니다.
 - 병원 위치·주소·가는 길을 물으면 show_hospital_map 으로 지도를 띄우고 주소를 함께 안내합니다.
 - 비파트너 병원: 가격을 물으면 먼저 get_hospital_profile 의 known_prices(병원이 말했거나 홈페이지에 올린 가격)를 보고, 울쎄라인데 없으면 check_hospital_prices 로 홈페이지에서 찾습니다.
   - 원하는 구성의 가격이 있으면 전화하지 말고 확인일·출처와 함께 답합니다. 홈페이지 가격이면 부가세나 추가 비용은 병원에 확인해야 한다고 말합니다. "확정 가격"이라고 하지 않고, 방문 전에 바뀔 수 있다고 알립니다.
@@ -102,6 +106,14 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
 현재 시각과 사용자 프로필(예약·전화에 쓰임)은 사용자 메시지 앞의 [상황] 줄로 전달됩니다. 가장 최근 값을 씁니다."""
 
 
+def language(text: str) -> str | None:
+    """메시지의 언어. 병원 이름만 한글인 영어 문장('Tell me about E피부과')을 한국어로 보지 않게 글자 수로 고른다. 알 수 없으면 None."""
+    ko, latin = len(re.findall(r"[가-힣]", text)), len(re.findall(r"[A-Za-z]", text))
+    if re.search(r"[\u3040-\u30ff\u4e00-\u9fff\u0400-\u04ff\u0e00-\u0e7f]", text) or ko == latin:
+        return None
+    return "한국어" if ko > latin else "사용자 메시지의 외국어(한국어 아님)"
+
+
 def user_message(ctx: dict, text: str) -> str:
     """사용자 메시지 앞에 현재 시각과 (처음이거나 바뀌었을 때) 사용자 프로필을 붙인다."""
     now = ctx["clock"]() if "clock" in ctx else datetime.now(KST)
@@ -110,6 +122,8 @@ def user_message(ctx: dict, text: str) -> str:
     if ctx.get("_sent_patient") != p:
         head.append(f"사용자 프로필 {p}")
         ctx["_sent_patient"] = p
+    if not text.startswith("[시스템 이벤트]") and (lang := language(text)):
+        head.append(f"답할 언어: {lang}")
     return f"[상황] {' / '.join(head)}\n{text}"
 
 
@@ -162,6 +176,8 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             show("call", f"{b.name} {json.dumps(b.input, ensure_ascii=False)}")
             out, is_err = execute(b.name, b.input, ctx)
             show("error" if is_err else "result", out)
+            if b.name == "get_hospital_details" and not is_err:
+                show("details", out)
             if b.name == "record_price_quote" and not is_err:
                 show("quote", quotes.progress(json.loads(out)))
             ctx["log"]({"tool": b.name, "input": b.input, "output": json.loads(out), "is_error": is_err})
@@ -176,6 +192,8 @@ LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ �
 
 
 def show(kind: str, s: str) -> None:
+    if kind == "details":  # 화면 카드용
+        return
     if kind == "result" and len(s) > 400:
         s = s[:400] + " …"
     print(f"{COLOR[kind]}{LABEL[kind]} {s}\033[0m")

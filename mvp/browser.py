@@ -28,7 +28,7 @@ _LAYOUT = """(key) => {
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (w.nextNode()) { const p = w.currentNode.parentElement; if (p && p.offsetParent && re.test(w.currentNode.data)) ys.push(y(p)); }
   return { height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), ys,
-           links: [...document.querySelectorAll('a[href]')].map((a) => [a.innerText.trim().slice(0, 40), a.href]) };
+           links: [...document.querySelectorAll('a[href]')].map((a) => [(a.innerText.trim() || a.getAttribute('aria-label') || a.title || a.querySelector('img')?.alt || '').slice(0, 40), a.href]) };
 }"""
 
 
@@ -149,6 +149,7 @@ class Viewer:
                 continue
         parts = min(MAX_PARTS, max(1, -(-(info["height"] - (TILE - STEP)) // STEP)))
         host = urlsplit(page.url).hostname
+        self.all_links = [(t, urljoin(page.url, h)) for t, h in info["links"]]  # 다른 사이트로 나가는 것 포함 (예약·상담 채널 찾기)
         links = list(dict.fromkeys((t, urljoin(page.url, h)) for pat in self.link_words for t, h in info["links"]
                                    if urlsplit(h).hostname == host and re.search(pat, f"{t} {h}", re.I)))[:25]
         return {"url": url, "final_url": page.url, "text": "\n".join(texts), "links": links, "parts": parts, "height": info["height"],

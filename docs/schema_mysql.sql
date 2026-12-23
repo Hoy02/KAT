@@ -1,4 +1,4 @@
--- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 28개.
+-- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 29개.
 -- 시각은 모두 UTC DATETIME 으로 저장한다: 접속 직후 SET time_zone = '+00:00'.
 -- 민감 컬럼(VARBINARY)은 앱에서 암호화한 값을 넣는다. 평문을 넣지 않는다.
 
@@ -7,7 +7,7 @@ SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
-  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours_info, hospital_hours, hospitals,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
@@ -118,6 +118,18 @@ CREATE TABLE hospital_hours_info (
   tried_at      DATETIME NOT NULL,                  -- 마지막 조사 시각 (못 찾은 경우 포함)
   CONSTRAINT fk_hinfo_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='영업시간의 출처·확인일. 행이 없으면 샘플·직접 등록';
+
+CREATE TABLE hospital_facts (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  field         VARCHAR(30) NOT NULL,               -- details.py 의 FIELDS·LINKS. _tried: 마지막 조사 시각
+  value         VARCHAR(1000) NOT NULL,
+  evidence      VARCHAR(1500) NOT NULL,             -- 근거 문구 원문
+  source        ENUM('web','call','sms') NOT NULL,  -- call·sms: 병원이 직접 답함
+  source_url    VARCHAR(500) NOT NULL DEFAULT '',
+  checked_at    DATETIME NOT NULL,
+  PRIMARY KEY (hospital_id, field),
+  CONSTRAINT fk_fact_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 상세 정보 (오시는 길, 의료진, 예약 링크 …)';
 
 CREATE TABLE contact_optouts (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

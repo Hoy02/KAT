@@ -1,6 +1,8 @@
 // 에이전트 테스트 콘솔: /api/events 를 폴링해 대화와 툴 라벨을 그린다.
 const $ = (s) => document.querySelector(s);
 const stream = $("#stream"), labels = $("#labels"), input = $("#input"), send = $("#send"), shell = $(".shell");
+let pendingCards = [];  // 병원 상세 카드도 답변 아래에
+let speaksKorean = true;  // 환자가 마지막으로 쓴 말. 카드 문구와 버튼이 보내는 말을 맞춘다
 let pendingMaps = [];  // 지도 카드는 에이전트 답변 아래에 붙인다
 let seq = 0, polling = false, toolNo = 0, openLabel = null, typing = null, kakaoKey = "", kakaoReady = null;
 
@@ -159,19 +161,37 @@ function resolveApproval(ok) {
       : (ok ? "승인했습니다. 발신 대기열에 넣었습니다." : "승인하지 않았습니다. 전화를 걸지 않습니다.")}</p>`;
 }
 
+// 병원 상세 카드: 바로 가는 링크와, 아직 모르는 것을 병원에 묻는 버튼. 내용은 에이전트가 환자 언어로 설명한다.
+function detailCard(d) {
+  const links = d.links.filter((l) => /^https?:\/\//.test(l.url)), ko = speaksKorean;
+  const names = d.missing.map((m) => (ko ? m.name : m.name_en)).join(", ");
+  const buttons = [names && (ko ? ["병원에 물어보기", `${d.name}에 이것들을 문자로 물어봐 줘: ${names}`] : ["Ask the clinic", `Please text ${d.name} to ask about: ${names}`]),
+    ko ? ["예약 문의", `${d.name}에 예약 문의하고 싶어`] : ["Book a visit", `I would like to book a visit at ${d.name}`]].filter(Boolean);
+  const el = add(`<h3>${esc(d.name)}</h3>
+    ${names ? `<p class="muted">${ko ? "아직 모르는 것" : "Not confirmed yet"}: ${esc(names)}</p>` : ""}
+    <p class="detailcard__links">${links.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}</a>`).join("")}</p>
+    <div class="approve__actions">${buttons.map(([label, text]) => `<button type="button" class="btn" data-say="${esc(text)}">${esc(label)}</button>`).join("")}</div>`, "detailcard");
+  el.addEventListener("click", (e) => { const b = e.target.closest("button[data-say]"); if (b) say(b.dataset.say); });
+}
+
 function flushMaps() {
+  pendingCards.splice(0).forEach(detailCard);
   pendingMaps.splice(0).forEach(mapCard);
 }
 
 function render(ev) {
   switch (ev.kind) {
-    case "user": add(esc(ev.text), "msg msg--user"); break;
+    case "user":
+      speaksKorean = (ev.text.match(/[가-힣]/g) || []).length > (ev.text.match(/[A-Za-z]/g) || []).length;
+      add(esc(ev.text), "msg msg--user");
+      break;
     case "text": add(md(ev.text), "msg msg--agent"); flushMaps(); break;
     case "done": flushMaps(); break;  // 답변 없이 턴이 끝나도 지도는 보여 준다
     case "think": add(`<summary>판단 요약</summary><p>${esc(ev.text)}</p>`, "think", "details"); break;
     case "call": addLabel(ev.text); break;
     case "result": closeLabel(ev.text, false); break;
     case "error": closeLabel(ev.text, true); break;
+    case "details": try { pendingCards.push(JSON.parse(ev.text)); } catch { /* 카드 없이 */ } break;
     case "quote":
     case "info": add(esc(ev.text), "note"); break;
     case "event": add(`시스템 알림: ${esc(ev.text)}`, "note note--push"); break;
