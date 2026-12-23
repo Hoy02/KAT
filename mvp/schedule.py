@@ -33,6 +33,10 @@ def _segments(h: dict, d: date) -> list[tuple[datetime, datetime]]:
         return []
     if h.get("days") is not None:
         row = h["days"].get(d.weekday())
+        if is_holiday(d) and h["days"]:  # 공휴일은 평소보다 짧게 여는 곳이 많아 가장 짧은 시간만 쓴다
+            rows = list(h["days"].values())
+            breaks = [r for r in rows if r[2]]
+            row = (max(r[0] for r in rows), min(r[1] for r in rows), *((min(r[2] for r in breaks), max(r[3] for r in breaks)) if breaks else (None, None)))
     else:
         closed = {int(x) for x in h["closed_days"].split(",") if x.strip()}
         row = None if d.weekday() in closed else (h["open_time"], h["close_time"], None, None)

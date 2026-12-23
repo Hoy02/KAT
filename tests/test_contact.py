@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from mvp import db, hospitals, hours, sms
+from mvp import browser, db, hospitals, hours, sms
 from mvp.agent_data import SAMPLE_PATIENT
 from mvp.agent_tools import execute
 from mvp.schedule import KST, next_open, retry_time, sms_time
@@ -39,13 +39,35 @@ class FakeClaude:
     """영업시간 조사용 가짜 Claude. (stop_reason, content) 를 차례로 돌려준다."""
 
     def __init__(self, *turns):
-        self.turns, self.sent = list(turns), []
+        self.turns, self.sent, self.rereads = list(turns), [], []
+        self.again = None     # 두 번째로 읽은 값. None 이면 첫 번째와 같게 읽은 것으로
         self.messages = NS(create=self._create)
 
     def _create(self, **kw):
+        if kw["tools"] == [hours.READ]:
+            self.rereads.append(kw)
+            days = self.pending.pop(0) if self.again is None else self.again
+            return NS(stop_reason="tool_use", content=[NS(type="tool_use", id="r", name="read_hours", input={"days": days})])
         self.sent.append({**kw, "messages": list(kw["messages"])})
         stop, content = self.turns.pop(0)
+        self.pending = [s["days"] for b in content if getattr(b, "name", "") == "save_hours" for s in b.input["sources"]]
         return NS(stop_reason=stop, content=[NS(**b) if isinstance(b, dict) else b for b in content])
+
+
+class FakeViewer:
+    """글자에는 시간이 없고 2번 화면 이미지에만 시간표가 있는 페이지."""
+
+    def __init__(self):
+        self.opened = []
+
+    def view(self, url, part=None):
+        self.opened.append((url, part))
+        return {"url": url, "final_url": url, "text": "가나의원 오시는 길", "links": [("진료안내", url + "/time")], "parts": 3, "hints": [2],
+                "shots": {part or 2: "SU1H"}}
+
+
+def view_call(url="https://clinic.example/", **kw):
+    return NS(type="tool_use", id="v1", name="view_page", input={"url": url, **kw})
 
 
 class Schedule(unittest.TestCase):
@@ -73,9 +95,10 @@ class Schedule(unittest.TestCase):
 class Research(unittest.TestCase):
     H = {"id": 1, "name": "가나의원", "address": "서울", "phone": "02-0000-0000", "homepage": "https://clinic.example"}
 
-    def run_it(self, *turns):
-        c = FakeClaude(*turns)
-        return hours.research(c, "m", self.H, date(2026, 12, 23)), c
+    def run_it(self, *turns, viewer=None, again=None):
+        c = FakeClaude(*turns, *[("tool_use", [save_call()])] * 4)  # 남은 재촉에는 못 찾았다고 답함
+        c.again = again
+        return hours.research(c, "m", self.H, date(2026, 12, 23), viewer or FakeViewer()), c
 
     def test_accepts_only_what_was_read(self):
         got, c = self.run_it(("pause_turn", [fetched()]), ("tool_use", [save_call(src(url="http://www.clinic.example/info/"))]))
@@ -89,7 +112,65 @@ class Research(unittest.TestCase):
         last = [m["content"] for m in c.sent[2]["messages"] if m["role"] == "user"][1:]
         self.assertTrue(all(r[0]["is_error"] for r in last))
         self.assertEqual({b["type"] for r in last for b in r}, {"tool_result"}, "서버 툴과 섞이므로 tool_result 만 보냄")
+        lie = [{**WEEK[0], "close": "21:30"}]
+        got, c = self.run_it(("tool_use", [fetched(), save_call(src(days=lie))]), ("tool_use", [save_call(src())]))
+        self.assertIn("21:30", c.sent[1]["messages"][-1]["content"][0]["content"], "문구는 맞아도 페이지에 없는 시각은 거절")
         self.assertEqual(self.run_it(("end_turn", [{"type": "text", "text": "아마 10시부터일 거예요"}]))[0], [], "기록하지 않으면 못 찾은 것")
+
+    def test_every_other_week_is_not_weekly(self):
+        text = "평일 10:00 ~ 19:00 점심시간 13:00 ~ 14:00 일 10:00 ~ 17:00 (매월 첫째·셋째 주)"
+        sun = WEEK + [{"weekday": 6, "open": "10:00", "close": "17:00"}]
+        got, _ = self.run_it(("tool_use", [fetched(text=text), save_call(src(quote=text, days=sun))]), ("tool_use", [save_call(src())]))
+        self.assertNotIn(6, got[0]["days"])
+
+    def test_shifted_weekdays_are_caught(self):
+        shifted = [{**d, "weekday": "화수목금토"[i]} for i, d in enumerate(WEEK)]
+        got, c = self.run_it(("tool_use", [fetched(), save_call(src(days=shifted))]), again=WEEK)
+        self.assertEqual(got, [], "문구를 다시 읽은 요일과 다르면 저장하지 않음")
+        self.assertEqual(hours.clean_days(shifted).keys(), {1, 2, 3, 4, 5}, "요일은 글자로 받음")
+
+    def test_lunch_missed_by_one_read_is_kept(self):
+        no_lunch = [{k: d[k] for k in ("weekday", "open", "close")} for d in WEEK]
+        for first, again in ((WEEK, no_lunch), (no_lunch, WEEK)):
+            got, _ = self.run_it(("tool_use", [fetched(), save_call(src(days=first))]), again=again)
+            self.assertEqual(got[0]["days"][0], ("10:00", "19:00", "13:00", "14:00"))
+
+    def test_does_not_give_up_before_looking(self):
+        v = FakeViewer()
+        none = ("tool_use", [save_call()])
+        got, c = self.run_it(("pause_turn", [fetched(text="")]), none, ("tool_use", [view_call()]), none, ("tool_use", [view_call(part=3)]), none, viewer=v)
+        said = [b["content"] for s in c.sent for m in s["messages"][-1:] if m["role"] == "user" and isinstance(m["content"], list)
+                for b in m["content"] if b.get("is_error")]
+        self.assertEqual((got, len(said)), ([], 3))
+        self.assertTrue("view_page" in said[0] and "part=3" in said[1] and "/time" in said[2], said)
+
+    def test_time_forms(self):
+        for t, page in (("19:00", "오후7시까지"), ("19:00", "pm07:00"), ("09:30", "오전9시30분"), ("09:30", "9시반"), ("20:00", "~20:00")):
+            self.assertTrue(hours._written(t, page), (t, page))
+        self.assertFalse(hours._written("19:00", "17:00"))
+
+    def test_image_timetable_needs_two_matching_reads(self):
+        img = src(url="https://clinic.example/", image_part=2)
+        got, c = self.run_it(("tool_use", [view_call()]), ("tool_use", [save_call(img)]))
+        self.assertTrue(got[0]["quote"].startswith("[이미지]"))
+        kinds = [b["type"] for b in c.sent[1]["messages"][-1]["content"][0]["content"]]
+        self.assertEqual(kinds, ["text", "text", "image"], "캡처를 조사 AI 에 보여 줌")
+        self.assertEqual(c.rereads[0]["messages"][0]["content"][0]["type"], "image")
+        self.assertNotIn("10:00", json.dumps(c.rereads[0]["messages"], ensure_ascii=False), "다시 읽을 때 앞선 답을 알려 주지 않음")
+        got, c = self.run_it(("tool_use", [view_call()]), ("tool_use", [save_call(img)]), again=[{**d, "close": "18:00"} for d in WEEK])
+        self.assertEqual(got, [], "두 번 읽은 값이 다르면 쓰지 않음")
+        got, _ = self.run_it(("tool_use", [view_call()]), ("tool_use", [save_call({**img, "image_part": 3})]), ("tool_use", [save_call()]))
+        self.assertEqual(got, [], "보지 않은 화면은 근거가 아님")
+
+    def test_browser_opens_only_known_sites(self):
+        v = FakeViewer()
+        self.run_it(("tool_use", [view_call("https://evil.example/x")]), ("tool_use", [save_call()]), viewer=v)
+        self.assertEqual(v.opened, [])
+        found = {"type": "web_search_tool_result", "content": [{"type": "web_search_result", "url": "https://dir.example/1"}]}
+        self.run_it(("tool_use", [found, view_call("https://dir.example/2")]), ("tool_use", [save_call()]), viewer=v)
+        self.assertEqual(v.opened, [("https://dir.example/2", None)])
+        self.run_it(*[("tool_use", [view_call()])] * 8, ("tool_use", [save_call()]), viewer=(v := FakeViewer()))
+        self.assertEqual(len(v.opened), hours.MAX_VIEWS)
 
     def test_overlap_and_validation(self):
         a, b = {0: ("10:00", "19:00", None, None), 5: ("10:00", "15:00", None, None)}, {0: ("09:00", "18:00", "13:00", "14:00")}
@@ -99,6 +180,63 @@ class Research(unittest.TestCase):
                     [{"weekday": 0, "open": "10시", "close": "19:00"}], [{"weekday": 0, "open": "10:00", "close": "19:00", "break_start": "13:00"}]):
             with self.assertRaises(ValueError):
                 hours.clean_days(bad)
+
+
+class RealBrowser(unittest.TestCase):
+    """이 PC 의 브라우저로 로컬 페이지를 연다 (외부 접속 없음)."""
+
+    PAGES = {"/robots.txt": "User-agent: *\nDisallow: /private",
+             "/js": "<html><body><div id=a></div><a href='/time'>진료안내</a><script>setTimeout(() => "
+                    "document.getElementById('a').textContent = '평일 10:00 ~ 19:00', 300)</script></body></html>",
+             "/img": "<html><body style='margin:0'><div style='height:2600px'>소개</div><canvas id=c width=600 height=200></canvas><img alt='진료시간' id=i>"
+                     "<script>const x = c.getContext('2d'); x.fillStyle = 'red'; x.fillRect(0, 0, 600, 200); i.src = c.toDataURL(); c.remove()</script></body></html>",
+             "/private/x": "비공개"}
+
+    def setUp(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        pages = self.PAGES
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = pages.get(self.path)
+                self.send_response(200 if body else 404)
+                self.send_header("Content-Type", ("text/plain" if self.path.endswith(".txt") else "text/html") + "; charset=utf-8")
+                self.end_headers()
+                self.wfile.write((body or "").encode())
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+        self.v = browser.Viewer(allow_local=True)
+        try:
+            self.v._start()
+        except browser.BrowserError as e:
+            self.tearDown()
+            self.skipTest(str(e))
+
+    def tearDown(self):
+        self.v.close()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def test_js_text_and_image_screenshot(self):
+        d = self.v.view(self.base + "/js")
+        self.assertIn("평일 10:00 ~ 19:00", d["text"], "자바스크립트가 그린 글자")
+        self.assertEqual(d["links"], [("진료안내", self.base + "/time")])
+        d = self.v.view(self.base + "/img")
+        self.assertEqual((d["parts"], d["hints"], list(d["shots"])[0]), (3, [3], 3), "이미지 시간표가 있는 화면부터")
+        self.assertGreater(len(d["shots"][3]), 1000)
+
+    def test_robots_and_private_network(self):
+        with self.assertRaises(browser.BrowserError):
+            self.v.view(self.base + "/private/x")
+        for url in (self.base + "/js", "http://localhost/", "http://192.168.0.1/", "file:///C:/x"):
+            with self.assertRaises(browser.BrowserError, msg=url):
+                browser.Viewer().view(url)
 
 
 @needs_mysql
@@ -146,7 +284,8 @@ class Agent(unittest.TestCase):
 
     def test_unknown_hours_falls_to_daytime_sms(self):
         self.forget()
-        self.ctx["client"] = c = FakeClaude(("tool_use", [save_call()]))
+        self.ctx["client"] = c = FakeClaude(("tool_use", [save_call()]), ("tool_use", [save_call()]), ("end_turn", []))
+        db.run(self.db, "UPDATE hospitals SET homepage = '' WHERE id = 305")
         r, err = self.call()
         self.assertTrue(err and "send_inquiry_sms" in r["error"], r)
         r, err = self.tool("send_inquiry_sms", hospital_id=305, procedure="리쥬란", content="가격과 진료시간을 알려 주세요.")

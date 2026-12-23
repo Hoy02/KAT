@@ -4,3 +4,4 @@ anthropic>=2.23
 PyMySQL>=1.1
 cryptography>=44
 holidays>=0.111
+playwright>=1.55
