@@ -11,9 +11,10 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 |---|---|
 | `mvp/web.py`, `mvp/web/` | 웹 테스트 콘솔 (환자 채팅 화면 `/`, 병원 관리자 대시보드 `/admin`) |
 | `mvp/agent.py` | 에이전트 대화 루프, 시스템 지시문, 터미널용 CLI |
-| `mvp/agent_tools.py` | 에이전트 툴 28개 (정의와 구현) |
+| `mvp/agent_tools.py` | 에이전트 툴 31개 (정의와 구현) |
 | `mvp/agent_data.py`, `data/hira_sample10.csv`, `mvp/seed_mysql.py` | 샘플 병원·시술 데이터와 MySQL 적재 |
 | `mvp/partner.py` | 파트너 병원 예약 시스템 (예약, 예약 가능 시간, 병원 정보, 예약 후 안내) |
+| `mvp/mission.py` | 맡긴 예약: 한 번 승인하면 문자 → AI 전화 → 다음 병원으로 이어 가며 확정까지 진행. 화면을 닫아도 진행됨 |
 | `mvp/followup.py` | 방문 전 리마인더, 시술 후 경과 확인 |
 | `mvp/sms.py` | 비파트너 병원과 문자 주고받기 (KAT 채팅방 API, 웹훅 수신, 영업시간 예약 발송) |
 | `mvp/schedule.py` | 연락 시각 계산 (요일별 영업시간, 점심시간, 공휴일) |

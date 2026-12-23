@@ -191,6 +191,18 @@ body { min-height: 100dvh; }
 .simsms input:focus-visible, .simsms textarea:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .simsms__ref input { max-width: 8rem; font-family: var(--font-outlier); }
 .approve__sms { white-space: pre-wrap; }
+/* 맡기기 카드와 진행 단계 */
+.approve__order { margin: 0; padding-left: 1.3em; }
+.approve__scope { margin: 0 0 var(--space-sm); padding-left: 1.2em; font-size: var(--text-sm); color: var(--color-ink-2); display: grid; gap: var(--space-3xs); }
+.approve__opt { display: flex; gap: var(--space-xs); align-items: flex-start; padding: var(--space-xs) 0; font-size: var(--text-sm); line-height: 1.45; cursor: pointer; }
+.approve__opt input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--color-ink); }
+.approve__first { margin: var(--space-xs) 0 var(--space-md); font-size: var(--text-sm); }
+.approve__first summary { min-height: 28px; cursor: pointer; }
+.task { margin: var(--space-sm) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-xs); }
+.task__step { position: relative; padding-left: var(--space-md); display: grid; line-height: 1.45; overflow-wrap: anywhere; }
+.task__step::before { content: ""; position: absolute; left: 0; top: 0.45em; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-muted); }
+.task__step--waiting::before, .task__step--heard::before, .task__step--asking::before, .task__step--confirmed::before { background: var(--color-ink); box-shadow: none; }
+.task__step--passed { color: var(--color-muted); }
 
 /* 진행 로그: 진행 중에는 마지막 줄의 점이 깜박이고, 끝나면 접힌다 */
 .trail { flex: none; align-self: flex-start; max-width: 88%; padding-left: var(--space-2xs); font-size: var(--text-sm); color: var(--color-muted); }

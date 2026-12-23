@@ -16,7 +16,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import assistant, auth, db, followup, partner, resolve, retention, sms, users
+from . import assistant, auth, db, followup, mission, partner, resolve, retention, sms, users
 from .agent import make_ctx, run_turn, undo_sent, user_message
 from .agent_data import SAMPLE_PATIENT
 from .worker import KST
@@ -43,7 +43,7 @@ class Session:
         self.events: list[dict] = []
         self.busy = False
         self.answer = threading.Event()
-        self.approved = False
+        self.approved, self.options = False, {}
         self.seen_at = 0.0       # 화면이 마지막으로 확인한 시각 (켜 둔 사람에게만 먼저 말을 건다)
         self.cid: int | None = None
         self.messages: list = []
@@ -87,13 +87,20 @@ class Session:
                 print(f"대화 저장 실패: {type(e).__name__}")
 
     def approve(self, h: dict, req: dict) -> bool:
+        if time.monotonic() - self.seen_at > ONLINE:  # 화면을 보고 있지 않다: 기다려도 답할 수 없으니 승인받지 않은 것으로
+            return False
         self.answer.clear()
-        if "sms" in req:  # 병원 문자 발송 확인
+        self.options = {}
+        if "task" in req:
+            self.emit("approve", hospital=h["name"], phone=h["phone"], task=req["task"])
+        elif "sms" in req:  # 병원 문자 발송 확인
             self.emit("approve", hospital=h["name"], phone=h["phone"], sms=req["sms"], send_at=req.get("send_at"))
         else:
             self.emit("approve", hospital=h["name"], phone=h["phone"], procedure=req["procedure"],
                       purpose=req["purpose"], slots=req["slots"], dial_at=req.get("dial_at"), fallback_sms=req.get("fallback_sms"))
         ok = self.answer.wait(APPROVAL_TIMEOUT) and self.approved
+        if ok and "task" in req:  # 카드에서 고른 허용 범위. 고르지 않은 것은 허락하지 않은 것
+            req["task"].update({k: self.options.get(k) is True for k in ("allow_call", "share_phone")})
         self.emit("approved" if ok else "declined")
         return ok
 
@@ -102,7 +109,8 @@ class Session:
         self.ctx["log"]({kind: text})
         before = len(self.messages)
         try:
-            self.ctx["briefing"] = assistant.briefing(self.ctx["db"], self.user_id, self.cid)
+            self.ctx["event"] = kind == "event"
+            self.ctx["briefing"] = " / ".join(filter(None, (mission.briefing(self.ctx["db"], self.user_id), assistant.briefing(self.ctx["db"], self.user_id, self.cid))))
             self.messages.append({"role": "user", "content": user_message(self.ctx, text)})
             run_turn(self.hub.client, self.messages, self.ctx, self.emit)
             return True
@@ -179,7 +187,9 @@ class Hub:
                 followup.tick(self.ctx["db"], self.ctx["clock"]())
                 if os.getenv("SMS_MODE") != "kat":  # 모의 문자는 여기서 테스트 시계로, 실제 문자는 mvp.server 작업자만 보낸다
                     sms.flush(self.ctx["db"], self.ctx["clock"]())
-                for s in self.online():  # 회원마다 따로: 한 사람의 답이 오래 걸려도 다른 사람은 기다리지 않는다
+                mission.tick(self.ctx["db"], self.ctx["clock"]())
+                away = [self.of(u) for u in mission.waiting_members(self.ctx["db"], EVENT_TRIES)]  # 맡긴 예약은 화면을 닫아도 이어 간다
+                for s in {id(s): s for s in [*self.online(), *away]}.values():  # 회원마다 따로: 한 사람의 답이 오래 걸려도 다른 사람은 기다리지 않는다
                     if not s.busy and db.next_event(self.ctx["db"], s.user_id, EVENT_TRIES):
                         threading.Thread(target=s.pump, daemon=True).start()
             except Exception as e:  # DB 잠김 등: 다음 주기에 다시
@@ -283,7 +293,7 @@ def make_handler(hub: Hub):
                                        # JavaScript 키는 브라우저에 노출되는 용도 (카카오 콘솔에 등록한 도메인에서만 동작)
                                        "kakao_js_key": os.getenv("KAKAO_JS_KEY", "").strip()})
             if path == "/api/bookings":
-                return self.send(200, partner.my_bookings(hub.ctx["db"], s.user_id) if s else {"bookings": [], "calls": [], "waitlist": []})
+                return self.send(200, {**partner.my_bookings(hub.ctx["db"], s.user_id), "tasks": mission.listing(hub.ctx["db"], s.user_id)} if s else {"bookings": [], "calls": [], "waitlist": [], "tasks": []})
             if path == "/api/events":
                 if not s:
                     return self.send(200, {"events": [], "busy": False, "conversation": None})
@@ -331,6 +341,7 @@ def make_handler(hub: Hub):
                 threading.Thread(target=s.turn, args=(text,), daemon=True).start()
                 return self.send(200, {"ok": True})
             if self.path == "/api/approve":
+                s.options = d["options"] if isinstance(d.get("options"), dict) else {}
                 s.approved = d.get("yes") is True
                 s.answer.set()
                 return self.send(200, {"ok": True})

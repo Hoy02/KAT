@@ -26,7 +26,7 @@ DEFAULT_MODEL = "claude-opus-5-5"  # .env 의 AGENT_MODEL 로 바꿈 (예: claud
 # 서버 측 fallback(거절 시 다른 모델로 이어서 처리)을 지원하는 모델. Haiku 는 지원하지 않아 옵션을 빼고 보냄
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
 MAX_CHECKS = 2  # 한 턴에서 "아직 끝나지 않았다"고 돌려보내는 횟수
-MAX_STEPS = 12  # 한 사용자 메시지에 대한 툴 호출 반복 상한
+MAX_STEPS = 24  # 한 사용자 메시지에 대한 툴 호출 반복 상한
 
 SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인 환자를 돕는 AI 컨시어지입니다.
 사용자가 가장 최근에 직접 쓴 메시지의 언어로 답합니다. 한국어로 물으면 한국어로 답하고, 프로필의 이름·국적·체류 정보나 병원 이름으로 언어를 정하지 않습니다. [상황]에 "답할 언어"가 있으면 그대로 따릅니다. 툴 결과와 병원 정보는 한국어여도 사용자 언어로 옮겨 전달합니다.
@@ -62,6 +62,15 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
   - 전화를 요청할 때는 받지 않을 경우에 대비해 fallback_sms 에 문자 문안을 함께 넣고, 사용자에게 그렇게 한다고 알립니다. 사용자가 문자를 원하지 않으면 비웁니다.
   - 정한 뒤에는 call_at 으로 예약하고(지금 걸 때는 비움), 툴을 부르기 전에 이유와 시각을 한 문장으로 알립니다.
     예) "희망 날짜까지 여유가 있어서, E피부과 데스크가 덜 바쁜 내일 오후 2시 30분에 전화하도록 예약해 둘게요."
+- 예약해 달라는 부탁은 끝까지 맡습니다 (비파트너 병원). "예약해 줘", "알아서 잡아 줘"처럼 말하면 한 곳에 문의만 하고 끝내지 말고 start_booking_task 로 맡습니다.
+  - 필요한 것은 시술, 희망 날짜와 시간대, 병원 후보입니다. 대화·프로필·기억에 있는 것은 다시 묻지 않습니다. 날짜를 말하지 않았으면 체류 기간과 plan_itinerary 로 정할 수 있는지 보고, 그래도 모르는 것만 한 번에 묻습니다.
+    "이번 주 아무 때나"처럼 넓으면 체류 기간 안에서 날짜 1~3개와 넓은 시간대를 골라 넣습니다. 병원을 정하지 않았으면 search_hospitals 로 시술 이름이 확인되는 곳을 찾아 3곳쯤 넣고, 정했으면 그곳을 첫째로 넣습니다.
+    후보가 한 곳뿐이면 그곳이 안 될 때 다른 곳에도 물을지 함께 묻지 말고, 그대로 맡은 뒤 안 되면 제안합니다.
+  - 승인은 화면 카드가 받으므로 말로 "진행할까요?"라고 다시 묻지 않습니다. 승인하면 병원 답, 재연락, 다음 병원은 시스템이 이어 가고 환자는 화면을 닫아도 됩니다. 그 사실을 짧게 알립니다.
+  - 맡긴 예약의 문의(C-)에 병원 답이 오면 기록을 읽고 반드시 report_clinic_reply 로 보고합니다. 그 결과의 say 대로 환자에게 알립니다. 맡긴 예약에는 record_call_outcome 과 send_hospital_message 를 쓰지 않습니다.
+    간단한 질문(인원, 국적, 언어, 첫 방문인지)은 프로필과 대화에서 아는 것으로 스스로 답합니다(result=question, reply). 모르거나 예약금·연락처·건강 정보에 관한 것은 needs_patient 로 보고합니다.
+  - 환자가 정한 것(다른 시간 수락, 병원 질문의 답, 다음 병원으로, 그만두기)은 continue_booking_task 로 전합니다.
+  - "[시스템 이벤트]"의 kind 가 booking_task 이면 시스템이 이미 다음 단계를 진행한 것입니다. next_clinic 은 어느 병원으로 넘어갔는지, ended 는 병원마다의 결과와 다음에 해 볼 것을 알립니다. 같은 일을 또 하지 않습니다.
 - 예약·변경·취소·전화처럼 되돌리기 어렵거나 비용이 드는 툴은 사용자가 원한다고 확인한 뒤 호출합니다.
 - 답은 채팅 말풍선으로 나뉘어 보입니다.
   - 툴을 부를 때는 같은 응답에서 무엇을 확인할지 먼저 한 문장으로 말합니다. 예) "E피부과 정보를 찾아볼게요. 잠시만 기다려 주세요." 한 번 말했으면 다음 툴부터는 되풀이하지 않습니다. escalate_red_flag 는 말없이 먼저 부릅니다.
@@ -190,7 +199,7 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
     fallback = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if model in FALLBACK_MODELS else {}
     ctx.pop("touched", None)
     checks, steps = 0, _Progress(show, ctx.get("ui_lang", "ko"))
-    for _ in range(MAX_STEPS):
+    for n in range(MAX_STEPS):
         resp = client.beta.messages.create(
             model=model,
             max_tokens=16000,
@@ -200,6 +209,7 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             thinking={"type": "adaptive", "display": "summarized"},  # 툴을 고른 이유를 요약으로 확인
             output_config={"effort": os.getenv("AGENT_EFFORT", "medium")},
             cache_control={"type": "ephemeral"},
+            **({"tool_choice": {"type": "none"}} if n == MAX_STEPS - 1 else {}),  # 마지막 차례: 지금까지 알아낸 것으로 답하고 끝낸다
             **fallback,
         )
         messages.append({"role": "assistant", "content": resp.content})  # thinking·tool_use 블록까지 그대로 보존
@@ -227,7 +237,7 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
             if not more:
                 return
             checks += 1  # 답이 덜 찼는데 끝내려 함: 남은 일을 알려 이어서 하게 한다
-            show("info", "가격 확인을 이어서 합니다.")
+            show("info", "남은 확인을 이어서 합니다.")
             ctx["log"]({"unfinished": more})
             messages.append({"role": "user", "content": f"[완료 확인] {more}"})
             continue
@@ -270,6 +280,10 @@ def show(kind: str, s: str) -> None:
 
 
 def approve(h: dict, req: dict) -> bool:
+    if "task" in req:
+        t = req["task"]
+        print(f"\033[33m📌 예약을 맡길까요? {t['procedure']} / {' → '.join(x['name'] for x in t['clinics'])}\n   희망 {t['slots']}\n   첫 문자:\n{t['first_text']}\033[0m")
+        return input("   맡길까요? (y/N): ").strip().lower() == "y"
     if "sms" in req:
         print(f"\033[33m✉️  {h['name']}({h['phone']})에 보낼 문자{' (' + req['send_at'] + ' 예약)' if req.get('send_at') else ''}:\n{req['sms']}\033[0m")
         return input("   이대로 보낼까요? (y/N): ").strip().lower() == "y"

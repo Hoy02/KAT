@@ -165,20 +165,45 @@ function callCard(ev) {
     <button type="button" class="btn" data-yes="false">승인하지 않음</button></div>`, "approve");
 }
 
+// 맡기기 카드: 어디까지 대신 해도 되는지를 한 번에 보여 주고 승인받는다
+function taskCard(ev) {
+  const t = ev.task, ko = speaksKorean, L = (a, b) => (ko ? a : b);
+  const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  return add(`<h3>${L("이 예약을 맡길까요?", "Shall I take care of this booking?")}</h3>
+    <p>${L("한 번 승인하면 확정될 때까지 이어서 진행합니다. 화면을 닫아도 됩니다.", "Approve once and I will keep going until it is confirmed. You can close this page.")}</p>
+    <dl>${row(L("시술", "Treatment"), esc(t.procedure) + (t.shots ? ` ${esc(t.shots)}${L("샷", " shots")}` : ""))}
+    ${row(L("희망 시간", "Times"), t.slots.map((s) => `<span class="mono">${esc(s.date)} ${esc(s.from)}~${esc(s.to)}</span>`).join("<br>"))}
+    ${row(L("연락 순서", "Clinics, in order"), `<ol class="approve__order">${t.clinics.map((c) => `<li>${esc(c.name)} <small class="muted">${esc(c.area || "")}</small></li>`).join("")}</ol>`)}
+    ${t.max_price ? row(L("금액 상한", "Price limit"), L(`${t.max_price.toLocaleString()}원. 넘으면 먼저 묻습니다`, `KRW ${t.max_price.toLocaleString()}. I will ask you if it is higher`)) : ""}
+    ${t.send_at ? row(L("첫 연락", "First contact"), `<span class="mono">${esc(t.send_at)}</span>`) : ""}</dl>
+    <ul class="approve__scope">
+      <li>${L("희망 시간 안에서 가능하다고 하면 그 시각으로 확정을 부탁합니다", "If a clinic offers a time you listed, I will ask them to confirm it")}</li>
+      <li>${L("이름, 국적과 희망 시간을 병원에 전하고 간단한 질문에 답합니다", "I share your name, nationality and preferred times, and answer simple questions")}</li>
+      <li>${L("예약금, 건강 정보, 다른 시간은 먼저 묻습니다. 결제는 하지 않습니다", "I will ask you first about deposits, health information or other times. I never pay")}</li>
+      <li>${L("안 되면 병원에 알리고 다음 병원에 문의합니다", "If it does not work out, I tell the clinic and contact the next one")}</li></ul>
+    <label class="approve__opt"><input type="checkbox" name="allow_call" checked> ${L("문자에 답이 없으면 AI가 전화해도 됩니다", "AI may call the clinic if they do not reply by text")}</label>
+    ${t.has_phone ? `<label class="approve__opt"><input type="checkbox" name="share_phone"> ${L("병원이 물으면 내 연락처를 알려 줘도 됩니다 (전화번호, 통화에서는 이메일도)", "You may give the clinic my phone number if they ask (and my email on a call)")}</label>` : ""}
+    <details class="approve__first"><summary>${L("병원에 보낼 첫 문자 보기", "See the first text to the clinic")}</summary><p class="approve__sms">${esc(t.first_text)}</p></details>
+    <div class="approve__actions"><button type="button" class="btn btn--primary" data-yes="true">${L("맡기기", "Go ahead")}</button>
+    <button type="button" class="btn" data-yes="false">${L("맡기지 않음", "Not now")}</button></div>`, "approve approve--task");
+}
+
 function approvalCard(ev) {
-  const el = ev.sms !== undefined ? add(`<h3>병원에 이 문자를 보낼까요?</h3>
+  const el = ev.task ? taskCard(ev) : ev.sms !== undefined ? add(`<h3>병원에 이 문자를 보낼까요?</h3>
     <p>서비스 번호로 병원에 보냅니다. 답장이 오면 AI 컨시어지가 정리해 알려 드립니다.</p>
     <dl><dt>병원</dt><dd>${esc(ev.hospital)}</dd><dt>번호</dt><dd class="mono">${esc(ev.phone)}</dd>
     ${ev.send_at ? `<dt>보낼 시각</dt><dd class="mono">${esc(ev.send_at)} (지금은 영업시간이 아님)</dd>` : ""}
     <dt>내용</dt><dd class="approve__sms">${esc(ev.sms)}</dd></dl>
     <div class="approve__actions"><button type="button" class="btn btn--primary" data-yes="true">보내기</button>
     <button type="button" class="btn" data-yes="false">보내지 않음</button></div>`, "approve") : callCard(ev);
-  el.querySelector("[data-yes='true']").focus();
+  el.querySelector("[data-yes='true']").focus({ preventScroll: !!ev.task });
+  if (ev.task) stream.scrollTop = el.offsetTop - stream.offsetTop - 12;  // 긴 카드는 제목부터 읽게
   el.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-yes]");
     if (!b) return;
-    el.querySelectorAll("button").forEach((x) => (x.disabled = true));
-    await fetch("/api/approve", { method: "POST", body: JSON.stringify({ yes: b.dataset.yes === "true" }) });
+    const options = Object.fromEntries([...el.querySelectorAll("input[type=checkbox]")].map((x) => [x.name, x.checked]));
+    el.querySelectorAll("button, input").forEach((x) => (x.disabled = true));
+    await fetch("/api/approve", { method: "POST", body: JSON.stringify({ yes: b.dataset.yes === "true", options }) });
   });
   el.dataset.pending = "1";
 }
@@ -187,6 +212,13 @@ function resolveApproval(ok) {
   const el = stream.querySelector(".approve[data-pending]");
   if (!el) return;
   delete el.dataset.pending;
+  el.querySelectorAll("input").forEach((x) => (x.disabled = true));
+  if (el.classList.contains("approve--task")) {
+    const text = speaksKorean ? (ok ? "맡았습니다. 진행 상황은 '내 예약'에서 볼 수 있습니다." : "맡기지 않았습니다. 병원에 연락하지 않습니다.")
+      : (ok ? "On it. You can follow progress under 내 예약 (My bookings)." : "Not started. No clinic will be contacted.");
+    el.querySelector(".approve__actions").outerHTML = `<p class="approve__result">${text}</p>`;
+    return;
+  }
   el.querySelector(".approve__actions").outerHTML =
     `<p class="approve__result">${el.querySelector(".approve__sms") ? (ok ? "확인했습니다. 병원 영업시간에 맞춰 문자를 보냅니다." : "보내지 않았습니다.")
       : (ok ? "승인했습니다. 발신 대기열에 넣었습니다." : "승인하지 않았습니다. 전화를 걸지 않습니다.")}</p>`;
@@ -553,6 +585,11 @@ function renderMine(d) {
     <dl class="label__args">${rows}</dl>${extra}</li>`;
   const rows = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
   const parts = [];
+  if (d.tasks?.length) parts.push(`<h3>맡긴 예약</h3><ul class="mine__list">${d.tasks.map((t) => card(
+    `#${t.id} ${esc(t.procedure)}`, rows({ 확정: t.result && `${t.result.hospital} ${t.result.date} ${t.result.time}`, 희망: t.slots.map((x) => `${x.date} ${x.from}~${x.to}`).join(", ") }),
+    `<span class="pill ${{ confirmed: "pill--confirmed", asking: "pill--requested", ended: "pill--alternative" }[t.status] || ""}">${esc(t.status_ko)}</span>`,
+    `<ol class="task">${t.contacts.map((c) => `<li class="task__step task__step--${c.state}"><strong>${esc(c.hospital)}</strong> <span>${esc(c.state_ko)}${c.by && c.state !== "passed" ? `, ${esc(c.by)}` : ""}${c.request_id ? ` <span class="mono muted">${esc(c.request_id)}</span>` : ""}</span>
+      ${c.note ? `<small class="muted">${esc(c.note)}</small>` : ""}${c.until ? `<small class="muted">${esc(c.until)}까지 기다림</small>` : ""}</li>`).join("")}</ol>`)).join("")}</ul>`);
   if (d.bookings.length) parts.push(`<h3>파트너 예약</h3><ul class="mine__list">${d.bookings.map((b) => card(
     `${esc(b.id)} ${esc(b.hospital)}`, rows({ 시술: b.procedure, 일시: `${b.date} ${b.time}`, 제안: b.offer && b.offer.map((o) => `${o.date} ${o.time}`).join(", "), 병원: b.hospital_message }),
     `<span class="pill pill--${b.status}">${esc(b.status_ko)}</span>`)).join("")}</ul>`);
