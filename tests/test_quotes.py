@@ -28,7 +28,7 @@ class Words(unittest.TestCase):
 
     def test_vat_needs_a_clear_answer(self):
         q = "부가세 포함된 금액인가요?"
-        for said, asked, inc, exc in (("부가세 별도예요", "", False, True), ("부가세 포함입니다", "", True, False), ("네", q, True, False),
+        for said, asked, inc, exc in (("부가세 별도예요", "", False, True), ("부가세 포함입니다", "", True, False), ("VAT Excluded*", "", False, True), ("VAT included", "", True, False), ("네", q, True, False),
                                       ("아니요 별도예요", q, False, True), ("포함 안 돼요", q, False, True), ("네", "예약되나요?", False, False),
                                       ("네", "부가세는 포함인가요 별도인가요?", False, False),
                                       ("네 130만원입니다", ASK, False, False), ("아니요", q, False, False), ("부가세는 확인해 봐야 해요", "", False, False)):

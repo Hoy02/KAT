@@ -1,4 +1,4 @@
-"""영업시간 조사용 화면 없는 브라우저. 자바스크립트가 그린 글자를 읽고, 이미지로 올린 시간표는 화면을 잘라 캡처한다.
+"""병원 홈페이지 조사용 화면 없는 브라우저. 자바스크립트가 그린 글자를 읽고, 이미지로 올린 시간표·가격표는 화면을 잘라 캡처한다.
 
 PC 에 설치된 Edge/Chrome 을 새 프로필로 연다 (사용자의 로그인·쿠키는 쓰지 않음). 읽기만 한다: 클릭·입력·로그인·캡차 처리는 하지 않고,
 robots.txt 가 막은 페이지는 열지 않는다. 내부망 주소로 가는 요청은 막는다.
@@ -44,13 +44,13 @@ def is_public(host: str | None) -> bool:
         return False
 
 
-def excerpt(text: str) -> str:
-    """긴 페이지는 앞부분과 시간 관련 줄 주변만."""
+def excerpt(text: str, key: str = KEY) -> str:
+    """긴 페이지는 앞부분과 찾는 단어(기본: 시간)가 있는 줄 주변만."""
     if len(text) <= TEXT_LIMIT:
         return text
     lines, keep = text.splitlines(), set()
     for i, ln in enumerate(lines):
-        if re.search(KEY, ln, re.I):
+        if re.search(key, ln, re.I):
             keep.update(range(max(0, i - 3), i + 12))
     return (text[:2000] + "\n…\n" + "\n".join(lines[i] for i in sorted(keep) if i < len(lines)))[:TEXT_LIMIT]
 
@@ -58,7 +58,8 @@ def excerpt(text: str) -> str:
 class Viewer:
     """한 번의 조사 동안 쓰는 브라우저. 처음 쓸 때 열고 close() 로 닫는다. 연 스레드에서만 쓴다."""
 
-    def __init__(self, allow_local: bool = False):
+    def __init__(self, allow_local: bool = False, key: str = KEY, links: tuple[str, ...] = (LINK,)):
+        self.key, self.link_words = key, links  # 찾는 단어, 보여 줄 링크(앞의 것부터)
         self.allow_local = allow_local  # 테스트에서만: 127.0.0.1 허용
         self._pw = self._browser = self._ctx = self._page = None
         self._loaded, self._hosts, self._robots = None, {}, {}
@@ -139,7 +140,7 @@ class Viewer:
         self._settle(3000)
         if not self._allowed(page.url):
             raise BrowserError("이동한 사이트가 자동 수집을 막아 두어(robots.txt) 읽지 않습니다")
-        info = page.evaluate(_LAYOUT, KEY)
+        info = page.evaluate(_LAYOUT, self.key)
         texts = []
         for f in page.frames:
             try:
@@ -148,8 +149,8 @@ class Viewer:
                 continue
         parts = min(MAX_PARTS, max(1, -(-(info["height"] - (TILE - STEP)) // STEP)))
         host = urlsplit(page.url).hostname
-        links = list(dict.fromkeys((t, urljoin(page.url, h)) for t, h in info["links"]
-                                   if urlsplit(h).hostname == host and re.search(LINK, f"{t} {h}", re.I)))[:25]
+        links = list(dict.fromkeys((t, urljoin(page.url, h)) for pat in self.link_words for t, h in info["links"]
+                                   if urlsplit(h).hostname == host and re.search(pat, f"{t} {h}", re.I)))[:25]
         return {"url": url, "final_url": page.url, "text": "\n".join(texts), "links": links, "parts": parts, "height": info["height"],
                 "hints": sorted({min(parts, int(y // STEP) + 1) for y in info["ys"] if y >= 0})}
 

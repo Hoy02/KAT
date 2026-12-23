@@ -9,7 +9,7 @@ import re
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, hospitals, hours, partner, quotes, sms
+from . import db, hospitals, hours, partner, prices, quotes, sms
 from .agent_data import AREA_ALIASES
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -165,10 +165,23 @@ def _shots(inp: dict) -> int | None:
     return n
 
 
+def _find_prices(h: dict, proc: str, ctx: dict) -> int:
+    """그 병원 홈페이지에서 가격을 찾아 저장 (최근에 찾아봤으면 하지 않음, 환자 정보는 넘기지 않음)."""
+    return prices.ensure(ctx["db"], h, proc, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
+
+
 def _price_known(h: dict, proc: str, shots: int | None, purpose: str, ctx: dict) -> None:
-    """가격만 묻는 연락인데 이미 다 아는 가격이면 병원에 묻지 않는다."""
+    """병원에 묻기 전에: 모르는 가격이면 홈페이지부터 보고, 가격만 묻는 연락인데 이미 다 아는 가격이면 막는다."""
     k = quotes.kind(proc)
-    row = k and quotes.PRICE_ASK.search(purpose) and "예약" not in purpose and quotes.find(ctx["db"], h["id"], k, shots, _now(ctx))
+    if not k:
+        return
+    only_price = quotes.PRICE_ASK.search(purpose) and "예약" not in purpose
+    row = quotes.find(ctx["db"], h["id"], k, shots, _now(ctx))
+    if not row and _find_prices(h, k, ctx) and (row := quotes.find(ctx["db"], h["id"], k, shots, _now(ctx))) and only_price:
+        raise ToolError("병원에 묻기 전에 홈페이지에서 가격을 찾았습니다. 사용자에게 먼저 알리고, 확인 안 된 항목만 병원에 물을지 정하게 하세요: "
+                        + json.dumps(quotes.view(row, k), ensure_ascii=False))
+    if not only_price:
+        return
     if row and not quotes.missing(row, k):
         raise ToolError("이미 확인된 가격이라 병원에 묻지 않습니다. 확인일과 함께 안내하세요: " + json.dumps(quotes.view(row, k), ensure_ascii=False))
 
@@ -235,11 +248,13 @@ def search_hospitals(inp, ctx):
 def get_hospital_profile(inp, ctx):
     h = _hospital(inp, ctx)
     if not h["partner"]:
-        prices = quotes.known(ctx["db"], h["id"], _now(ctx))
-        if not prices:
-            return {**_summary(h, ctx), "message": "병원이 등록한 정보가 없습니다. 가격·의료진·시간은 place_inquiry_call 로 문의해야 합니다."}
-        return {**_summary(h, ctx), "known_prices": prices,
-                "message": "known_prices 는 이전 문의에서 병원이 말한 가격입니다. 이 구성을 물으면 전화하지 말고 확인일(checked_on)과 함께 답하고, "
+        known = quotes.known(ctx["db"], h["id"], _now(ctx))
+        if not known:
+            return {**_summary(h, ctx), "message": "병원이 등록한 정보가 없습니다. 가격·의료진·시간은 place_inquiry_call 로 문의해야 합니다."
+                    + (" 울쎄라 가격을 물었으면 그 전에 check_hospital_prices 로 홈페이지부터 확인하세요." if h["homepage"] else "")}
+        return {**_summary(h, ctx), "known_prices": known,
+                "message": "known_prices 는 병원이 이전 문의에서 말했거나(source 통화·문자) 홈페이지에 올린(source 홈페이지) 가격입니다. 출처를 구분해 말하세요. "
+                           "이 구성을 물으면 전화하지 말고 확인일(checked_on)과 함께 답하고, "
                            "방문 전에 바뀔 수 있다고 알리세요. missing 이 있으면 그 항목은 '아직 확인 안 됨'이라고 말하고, 원하면 그것만 문의합니다. "
                            "의료진·예약 시간은 place_inquiry_call 로 문의해야 합니다."}
     return {**_summary(h, ctx), **h["profile"]}
@@ -393,6 +408,7 @@ def place_inquiry_call(inp, ctx):
         raise ToolError(str(e))
     req["shots"] = _shots(inp)
     _price_known(h, req["procedure"], req["shots"], req["purpose"], ctx)
+    req["listed"] = quotes.listed(ctx["db"], h["id"], req["procedure"], req["shots"], _now(ctx))
     req["ask"] = quotes.to_ask(ctx["db"], h["id"], req["procedure"], req["shots"], _now(ctx))  # 통화에서 물을 가격의 빈칸
     if h["opted_out"]:
         raise ToolError(f"{h['name']} 은 AI 전화 수신을 거부한 병원입니다. 전화할 수 없습니다.")
@@ -499,6 +515,23 @@ def record_price_quote(inp, ctx):
     else:
         msg = f"아직 끝나지 않았습니다. send_hospital_message 로 이것만 묻는 문안을 올리세요: {quotes.questions(lack)}. 보낼지는 사용자가 화면에서 정합니다."
     return {"request_id": rid, "hospital": r["name"], **out, "message": msg}
+
+
+def check_hospital_prices(inp, ctx):
+    h = _hospital(inp, ctx)
+    if h["partner"]:
+        raise ToolError("파트너 병원의 가격은 get_hospital_profile 로 확인하세요.")
+    k = quotes.kind(_str(inp, "procedure"))
+    if not k:
+        raise ToolError(f"홈페이지 가격 조사는 아직 {', '.join(quotes.CHECKLIST)}만 됩니다. place_inquiry_call 이나 send_inquiry_sms 로 문의하세요.")
+    known = lambda: [quotes.view(r, k) for r in quotes._live(ctx["db"], h["id"], k, _now(ctx))]
+    if not known():
+        _find_prices(h, k, ctx)
+    got = known()
+    return {"hospital": h["name"], "known_prices": got,
+            "message": "출처(source)와 확인일을 함께 말하고, missing 항목은 '아직 확인 안 됨'이라고 알리세요. 원하면 그것만 병원에 묻습니다. "
+                       "문자로 물을 때는 홈페이지 가격(샷 수·금액)을 적어 지금도 맞는지 함께 물으세요." if got
+            else "홈페이지에서도 가격을 찾지 못했습니다. 지어내지 말고, 원하면 병원에 문의하겠다고 하세요."}
 
 
 def check_hospital_hours(inp, ctx):
@@ -610,7 +643,7 @@ def escalate_red_flag(inp, ctx):
 FUNCS = {f.__name__: f for f in (search_hospitals, get_hospital_profile, show_hospital_map, get_procedure_card, plan_itinerary, get_slots,
                                  request_booking, place_inquiry_call, send_inquiry_sms, list_my_bookings, get_request_status, record_call_outcome, change_or_cancel,
                                  join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, check_hospital_hours,
-                                 record_hospital_hours, record_price_quote, escalate_red_flag)}
+                                 record_hospital_hours, record_price_quote, check_hospital_prices, escalate_red_flag)}
 
 
 def execute(name: str, inp: dict, ctx: dict) -> tuple[str, bool]:
@@ -642,7 +675,7 @@ TOOLS = [
                            "procedure": {**S, "description": "시술 이름 (예: 리쥬란)"},
                            "language": {**S, "description": "통역이 필요한 언어 (예: 영어)"}}, [])},
     {"name": "get_hospital_profile",
-     "description": "병원이 직접 등록한 가격·패키지·담당 의료진·유의사항·준비물·취소 정책·예약 전 필요한 항목을 가져온다. 비파트너 병원이면 이전 문의에서 확인한 가격(known_prices)을 준다. 특정 병원의 가격, 누가 시술하는지, 준비물, 취소 규정을 물을 때, 그리고 파트너 병원에 예약하거나 비파트너 병원에 가격을 문의하기 전에 반드시 호출한다. 여기 있는 정보로 답할 수 있으면 전화하지 않는다.",
+     "description": "병원이 직접 등록한 가격·패키지·담당 의료진·유의사항·준비물·취소 정책·예약 전 필요한 항목을 가져온다. 비파트너 병원이면 이미 확인해 둔 가격(known_prices)을 준다. 특정 병원의 가격, 누가 시술하는지, 준비물, 취소 규정을 물을 때, 그리고 파트너 병원에 예약하거나 비파트너 병원에 가격을 문의하기 전에 반드시 호출한다. 여기 있는 정보로 답할 수 있으면 전화하지 않는다.",
      "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},
     {"name": "show_hospital_map",
      "description": "병원 위치를 지도로 보여 준다. 사용자가 병원이 어디인지, 위치·주소·가는 길을 물을 때 호출한다. 사용자 화면에 카카오맵 지도 카드(마커, 길찾기 링크)가 뜬다.",
@@ -690,6 +723,9 @@ TOOLS = [
                            "quote": {**S, "description": "영업시간을 말한 병원 문구 그대로"},
                            "days": {"type": "array", "items": hours.DAY_SCHEMA},
                            "open_on_holidays": {"type": "boolean", "description": "공휴일에도 진료한다고 병원이 말했으면 true"}}, ["request_id", "quote", "days"])},
+    {"name": "check_hospital_prices",
+     "description": "비파트너 병원의 울쎄라 가격을 확인한다. 저장된 가격이 없으면 그 병원 홈페이지(이벤트, 수가표 이미지 포함)에서 찾아 저장한다(1분쯤 걸릴 수 있음). 울쎄라 가격을 묻는데 get_hospital_profile 에 known_prices 가 없으면 병원에 문의하기 전에 호출한다.",
+     "input_schema": _obj({"hospital_id": HID, "procedure": S}, ["hospital_id", "procedure"])},
     {"name": "record_price_quote",
      "description": "비파트너 병원이 통화나 문자로 말한 울쎄라 가격을 저장한다. 다음 환자에게도 쓰이므로 병원이 실제로 한 말만 넣는다. 통화 기록(get_request_status)이나 병원 문자(get_hospital_messages)에 시술 가격, 부가세, 추가 비용이 나오면 사용자에게 알리기 전에 호출한다. 샷 수나 기종마다 가격이 다르면 하나씩 따로 부른다. 나중에 빈칸(부가세 등)의 답이 오면 금액 없이 그 항목만 넣어 다시 부른다. 예약금은 넣지 않는다. 결과의 message 를 따른다.",
      "input_schema": _obj({"request_id": {**S, "description": "C-숫자"},

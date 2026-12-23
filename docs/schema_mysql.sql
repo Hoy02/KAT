@@ -1,11 +1,11 @@
--- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 27개.
+-- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 28개.
 -- 시각은 모두 UTC DATETIME 으로 저장한다: 접속 직후 SET time_zone = '+00:00'.
 -- 민감 컬럼(VARBINARY)은 앱에서 암호화한 값을 넣는다. 평문을 넣지 않는다.
 
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
-DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, call_requests,
+DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
   hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
@@ -319,7 +319,8 @@ CREATE TABLE price_quotes (
   vat             ENUM('included','excluded') NULL, -- NULL: 확인 안 됨
   extra_cost      VARCHAR(200) NULL,                -- 추가 비용에 대한 병원 답. NULL: 확인 안 됨
   evidence        VARCHAR(1000) NOT NULL,           -- 병원이 한 말 (환자 이름·연락처는 지움)
-  source          ENUM('call','sms') NOT NULL,
+  source          ENUM('call','sms','web') NOT NULL, -- web: 병원 홈페이지
+  source_url      VARCHAR(500) NOT NULL DEFAULT '', -- web 일 때 읽은 페이지
   call_request_id BIGINT UNSIGNED NULL,             -- 처음 알게 된 문의
   valid_until     DATE NULL,                        -- 병원이 직접 말한 기한. NULL: 말하지 않음
   checked_at      DATETIME NOT NULL,                -- 금액을 들은 시각
@@ -330,7 +331,17 @@ CREATE TABLE price_quotes (
   CONSTRAINT fk_quote_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE,
   CONSTRAINT fk_quote_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id),
   CONSTRAINT fk_quote_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원이 통화·문자로 말한 가격. 다른 환자에게도 쓰인다';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원이 통화·문자로 말했거나 홈페이지에 올린 가격. 다른 환자에게도 쓰인다';
+
+CREATE TABLE price_checks (
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  procedure_id  BIGINT UNSIGNED NOT NULL,
+  found         SMALLINT NOT NULL,                  -- 마지막 조사에서 찾은 가격 수
+  tried_at      DATETIME NOT NULL,
+  PRIMARY KEY (hospital_id, procedure_id),
+  CONSTRAINT fk_pcheck_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE,
+  CONSTRAINT fk_pcheck_procedure FOREIGN KEY (procedure_id) REFERENCES procedures(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='홈페이지 가격 조사 이력 (같은 병원을 자주 다시 찾지 않게)';
 
 CREATE TABLE calls (
   id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

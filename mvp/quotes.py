@@ -1,4 +1,4 @@
-"""병원이 말한 가격을 기억하고(price_quotes), 답이 다 찼는지 판정한다.
+"""병원이 말한 가격(홈페이지 가격은 prices.py 가 넣음)을 기억하고(price_quotes), 답이 다 찼는지 판정한다.
 
 에이전트가 낸 값을 그대로 믿지 않는다. 금액·샷 수·부가세는 병원과 나눈 통화·문자에 실제로 있는지 코드로 확인한다.
 다음 환자에게도 보이는 정보라서 환자 이름·연락처는 저장하지 않고, 확인일과 만료일을 함께 둔다.
@@ -7,7 +7,7 @@
 
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from . import db
 from .schedule import KST, iso
@@ -34,6 +34,16 @@ def kind(procedure: str) -> str | None:
     """질문표가 있는 시술이면 그 이름 ('울쎄라 프라임 300샷' → '울쎄라')."""
     name = re.sub(r"\s", "", procedure or "")
     return next((k for k in CHECKLIST if k in name), None)
+
+
+def variant(proc: str, name: str) -> str:
+    """기종·부위 표기를 하나로 맞춘다: '울쎄라피프라임', 'Ultherapy PRIME' → '울쎄라 프라임'. 구별할 것이 없으면 ''."""
+    name = re.sub(r"\s+", " ", name or "").strip()
+    if proc != "울쎄라":
+        return name[:40]
+    part = next((p for p, pat in (("아이", r"아이|눈가|eye"), ("목", r"(^|[^가-힣])목|넥|neck"), ("이마", r"이마"), ("바디", r"바디|body")) if re.search(pat, name, re.I)), "")
+    prime = bool(re.search(r"프라임|prime", name, re.I))
+    return f"{part} 울쎄라{' 프라임' if prime else ''}".strip() if part or prime else ""
 
 
 # ---------------------------------------------------------------------------- 한국어 숫자
@@ -111,8 +121,8 @@ def _vat_ok(vat: str, spoken: list[tuple[str, str]]) -> bool:
         own = bool(word.search(said))
         if not own and not (word.search(asked) and not re.search(r"추가|마취|진료비|얼마|몇샷", _squash(asked))):  # 여러 가지를 물은 데 대한 '네'는 근거가 아님
             continue
-        out = bool(re.search(r"별도|따로|불포함|미포함|제외|안포함|포함(이|은|되지|돼지)?(안|않|아니)|추가로|붙", _squash(said)))
-        inc = "포함" in re.sub(r"불포함|미포함|안포함|포함(이|은|되지|돼지)?(안|않|아니)", "", _squash(said))
+        out = bool(re.search(r"별도|따로|불포함|미포함|제외|안포함|포함(이|은|되지|돼지)?(안|않|아니)|추가로|붙|exclu|notinclu", _squash(said), re.I))
+        inc = bool(re.search(r"포함|inclu", re.sub(r"불포함|미포함|안포함|포함(이|은|되지|돼지)?(안|않|아니)|notinclu", "", _squash(said), flags=re.I), re.I))
         if not out and not inc:  # 말만으로는 모름: 우리 질문이 한 가지만 물었을 때의 '네'
             ask = _squash(asked)
             yes = re.match(r"(네|예|맞|그렇)", _squash(said)) and not re.search(r"아니", said)
@@ -184,6 +194,8 @@ def record(path: str, req: dict, inp: dict, patient: dict, now: datetime) -> dic
         low, high = high, None
     if bad := [v for v in (low, high) if v and v not in amounts(said)]:
         raise ValueError(f"quotes 의 병원 말에 없는 금액입니다: {', '.join(f'{v:,}원' for v in bad)}. 계산하거나 짐작하지 말고 병원이 말한 금액만 넣으세요")
+    if low and not high and re.search(r"만?원?(부터|이상)", _squash(said)) and any(low in amounts(x) for x in re.findall(r"[^.,!?\n]*(?:부터|이상)", said)):
+        raise ValueError("'~부터'는 정해진 가격이 아니라 저장하지 않습니다. 사용자에게는 병원이 말한 그대로 시작 가격이라고 알리세요")
     if low and high and high < low:
         raise ValueError("amount_max 가 amount_min 보다 작습니다")
     high = None if high == low else high
@@ -200,9 +212,10 @@ def record(path: str, req: dict, inp: dict, patient: dict, now: datetime) -> dic
         if not any(about.search(t) or only(asked) for t, asked in spoken) or amounts(extra) - amounts(said):
             raise ValueError("quotes 에 추가 비용에 대한 병원 답이 없거나 병원이 말하지 않은 금액이 있습니다. 분명하지 않으면 extra_cost 를 비우세요")
         extra = _clean(extra, patient)
-    variant = re.sub(r"\s+", " ", str(inp.get("variant") or "")).strip()[:40]
-    if variant and _squash(variant) not in _squash("".join(t for _, t in lines)):
+    kind_name = str(inp.get("variant") or "").strip()
+    if kind_name and _squash(kind_name) not in _squash("".join(t for _, t in lines)):
         raise ValueError("통화·문자에 나오지 않은 기종입니다. variant 를 비우세요")
+    model = variant(proc, kind_name)
     until, valid = now + KEEP, None
     if inp.get("valid_until"):
         try:
@@ -216,27 +229,35 @@ def record(path: str, req: dict, inp: dict, patient: dict, now: datetime) -> dic
 
     st = state(path, req["id"])
     want = shots or req.get("shots")
-    rows = [r for r in _live(path, req["hospital_id"], proc, now) if (not variant or r["variant"] in ("", variant))
+    rows = [r for r in _live(path, req["hospital_id"], proc, now) if (not model or r["variant"] in ("", model))
             and (r["shots"] == want or (r["id"] in st["ids"] and (shots is None or r["shots"] is None)))]
-    same = next((r for r in rows if (r["shots"], r["variant"]) == (want, variant)), rows[0] if len(rows) == 1 else None)
+    same = next((r for r in rows if (r["shots"], r["variant"]) == (want, model)), rows[0] if len(rows) == 1 else None)
     if low is None and not (same and same["amount_min"]):
-        raise ValueError("아직 저장한 가격이 없습니다. 병원이 말한 금액(amount_min)과 함께 저장하세요")
+        raise ValueError("어느 가격에 대한 답인지 알 수 없습니다: " + ", ".join(f"{r['shots']}샷 {r['variant']}" for r in rows) + ". shots 와 variant 를 넣으세요" if len(rows) > 1
+                         else "아직 저장한 가격이 없습니다. 병원이 말한 금액(amount_min)과 함께 저장하세요")
     evidence = _clean(" / ".join(quotes), patient)
+    by_sms = any(_squash(quotes[0]) in _squash(m["content"]) for m in db.rows(
+        path, "SELECT content FROM hospital_messages WHERE call_request_id = ? AND direction = 'in'", req["id"]))
+    source = "sms" if by_sms else "call"
     if same and (low is None or (low, high) == (same["amount_min"], same["amount_max"])):  # 같은 가격: 새로 들은 것만 채운다
         # 병원이 이번에 새로 금액을 말한 것이 아니면(예전 문구를 다시 낸 것이면) 확인일·만료일을 늘리지 않는다
         again = low in amounts("\n".join([t for who, t in lines if who == "병원"][st["heard"]:]))
+        if not valid and same["valid_until"]:  # 금액이 같다고 확인해 줬을 뿐이면 이미 아는 이벤트 기한은 그대로다
+            valid = same["valid_until"]
+            until = min(until, datetime.combine(date.fromisoformat(valid), time(23, 59, 59), KST))
         checked = iso(now) if again else same["checked_at"]
         expires = iso(until) if again or inp.get("valid_until") else same["expires_at"]
         qid = same["id"]
-        db.run(path, "UPDATE price_quotes SET shots = ?, variant = ?, vat = ?, extra_cost = ?, evidence = ?, valid_until = ?, checked_at = ?, expires_at = ? WHERE id = ?",
-               shots or same["shots"], variant or same["variant"], vat or same["vat"], extra or same["extra_cost"],
-               f"{evidence} / {same['evidence']}"[:1000], valid or (None if again else same["valid_until"]), checked, expires, qid)
+        db.run(path, "UPDATE price_quotes SET shots = ?, variant = ?, vat = ?, extra_cost = ?, evidence = ?, valid_until = ?, checked_at = ?, expires_at = ?, source = ? WHERE id = ?",
+               shots or same["shots"], model or same["variant"], vat or same["vat"], extra or same["extra_cost"],
+               f"{evidence} / {same['evidence']}"[:1000], valid, checked, expires, source if again else same["source"], qid)
     else:
-        by_sms = any(_squash(quotes[0]) in _squash(m["content"]) for m in db.rows(
-            path, "SELECT content FROM hospital_messages WHERE call_request_id = ? AND direction = 'in'", req["id"]))
+        for r in rows:  # 홈페이지 가격과 다르게 말했으면 병원의 말이 맞다
+            if r["source"] == "web":
+                db.run(path, "UPDATE price_quotes SET expires_at = ? WHERE id = ?", iso(now), r["id"])
         qid = db.run(path, "INSERT INTO price_quotes (hospital_id, procedure_id, shots, variant, amount_min, amount_max, vat, extra_cost, evidence, source, "
                            "call_request_id, valid_until, checked_at, expires_at) SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM procedures WHERE name_ko = ?",
-                     req["hospital_id"], shots, variant, low, high, vat, extra, evidence[:1000], "sms" if by_sms else "call", req["id"],
+                     req["hospital_id"], shots, model, low, high, vat, extra, evidence[:1000], source, req["id"],
                      valid, iso(now), iso(until), proc).lastrowid
     _set_state(path, req["id"], {**st, "ids": sorted({*st["ids"], qid}), "heard": sum(who == "병원" for who, _ in lines)})
     return db.one(path, "SELECT * FROM price_quotes WHERE id = ?", qid)
@@ -259,8 +280,10 @@ def view(row: dict, proc: str) -> dict:
     day = lambda s: datetime.fromisoformat(s).astimezone(KST).date().isoformat()
     out = {"procedure": proc, "variant": row["variant"] or None, "shots": row["shots"], "amount_min": row["amount_min"], "amount_max": row["amount_max"],
            "vat": {"included": "포함", "excluded": "별도"}.get(row["vat"], "확인 안 됨"), "extra_cost": row["extra_cost"] or "확인 안 됨",
-           "checked_on": day(row["checked_at"]), "hospital_said_valid_until": row["valid_until"] or "말하지 않음", "source": {"call": "병원 통화", "sms": "병원 문자"}[row["source"]],
+           "checked_on": day(row["checked_at"]), "hospital_said_valid_until": row["valid_until"] or "말하지 않음", "source": {"call": "병원 통화", "sms": "병원 문자", "web": "병원 홈페이지"}[row["source"]],
            "complete": not lack, "missing": [ITEMS[i][0] for i in lack]}
+    if row["source"] == "web":
+        out["source_url"] = row["source_url"]
     if row["vat"] == "excluded":
         out["amount_with_vat"] = [round(v * 1.1) for v in (row["amount_min"], row["amount_max"]) if v]
     return out
@@ -278,9 +301,9 @@ def known(path: str, hid: int, now: datetime) -> list[dict]:
 
 
 def find(path: str, hid: int, proc: str, shots: int | None, now: datetime) -> dict | None:
-    """환자가 원하는 구성의 가격. 샷 수를 말하지 않았으면 가장 많이 채워진 것."""
+    """환자가 원하는 구성의 가격. 샷 수를 말하지 않았으면 가장 많이 채워진 것. 눈가·목 같은 부위별 가격은 뒤로."""
     rows = [r for r in _live(path, hid, proc, now) if shots is None or r["shots"] == shots]
-    return min(rows, key=lambda r: len(missing(r, proc)), default=None)
+    return min(rows, key=lambda r: (r["variant"] not in ("", "울쎄라 프라임"), len(missing(r, proc))), default=None)
 
 
 # ---------------------------------------------------------------------------- 완료 판정
@@ -291,6 +314,16 @@ def to_ask(path: str, hid: int, procedure: str, shots: int | None, now: datetime
         return None
     lack = missing(find(path, hid, proc, shots, now), proc)
     return [i for i in lack if not (i == "shots" and shots)]
+
+
+def listed(path: str, hid: int, procedure: str, shots: int | None, now: datetime) -> str | None:
+    """병원에 물을 때 기준이 되는 홈페이지 가격: '울쎄라 프라임 300샷 132만 원'. 병원이 직접 말한 가격이면 None."""
+    proc = kind(procedure)
+    row = proc and find(path, hid, proc, shots, now)
+    if not row or row["source"] != "web":
+        return None
+    man, rest = divmod(row["amount_min"], 10000)
+    return f"{row['variant'] or proc}{f' {row['shots']}샷' if row['shots'] else ''} {f'{man}만 ' if man else ''}{rest or ''}원"
 
 
 def unasked(content: str, items: list[str]) -> list[str]:

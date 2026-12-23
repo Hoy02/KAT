@@ -84,7 +84,8 @@ def _price_items(req: dict) -> list[str]:
     if ask is None:
         return [f"{req['procedure']} 가격 (대략적인 범위라도)"]
     what = f"{req['procedure']} {req['shots']}샷" if req.get("shots") else req["procedure"]
-    return [f"{what} 총 가격 (대략적인 범위라도)" if i == "amount" else ITEMS[i][1] for i in ask]
+    listed = [f"홈페이지에 나온 가격({req['listed']})이 지금도 맞는지"] if req.get("listed") else []
+    return listed + [f"{what} 총 가격 (대략적인 범위라도)" if i == "amount" else ITEMS[i][1] for i in ask]
 
 
 def build(req: dict, hospital_name: str) -> tuple[str, str]:

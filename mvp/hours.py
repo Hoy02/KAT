@@ -280,7 +280,7 @@ def _view(viewer, inp, hosts: set[str], pages: dict, shots: dict, opened: list[d
         opened.append(known := {**{k: d[k] for k in ("url", "final_url", "links", "hints", "parts")}, "seen": set()})
     known["seen"] |= set(d["shots"])
     head = {"url": d["final_url"], "parts": d["parts"], "shown_parts": list(d["shots"]), "parts_with_hours_words": d["hints"],
-            "links": [f"{t} → {u}" for t, u in d["links"]], "text": browser.excerpt(d["text"])}
+            "links": [f"{t} → {u}" for t, u in d["links"]], "text": browser.excerpt(d["text"], getattr(viewer, "key", browser.KEY))}
     out = [{"type": "text", "text": json.dumps(head, ensure_ascii=False)}]
     for p, s in d["shots"].items():
         out += [{"type": "text", "text": f"화면 {p}/{d['parts']}"}, _block(s)]
