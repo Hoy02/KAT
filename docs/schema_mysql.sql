@@ -1,4 +1,4 @@
--- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 25개.
+-- 운영 DB 구성안 (docs/db-schema-plan.html) 기준 MySQL 8.0 스키마. 테이블 26개.
 -- 시각은 모두 UTC DATETIME 으로 저장한다: 접속 직후 SET time_zone = '+00:00'.
 -- 민감 컬럼(VARBINARY)은 앱에서 암호화한 값을 넣는다. 평문을 넣지 않는다.
 
@@ -7,7 +7,7 @@ SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log, followups, agent_events, hospital_messages, calls, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
-  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours, hospitals,
+  hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_hours_info, hospital_hours, hospitals,
   health_profiles, consents, user_logins, users;
 SET FOREIGN_KEY_CHECKS = 1;
 
@@ -99,11 +99,25 @@ CREATE TABLE hospital_hours (
   weekday       TINYINT NOT NULL,                   -- 월=0 … 일=6. 쉬는 요일은 행이 없음
   open_time     TIME NOT NULL,
   close_time    TIME NOT NULL,
+  break_start   TIME NULL,                          -- 점심시간 (모르면 비움)
+  break_end     TIME NULL,
   PRIMARY KEY (hospital_id, weekday),
   CHECK (weekday BETWEEN 0 AND 6),
   CHECK (close_time > open_time),
   CONSTRAINT fk_hours_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='영업시간';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='영업시간. 행이 하나도 없으면 휴무가 아니라 모름';
+
+CREATE TABLE hospital_hours_info (
+  hospital_id   BIGINT UNSIGNED PRIMARY KEY,
+  status        ENUM('found','conflict','not_found') NOT NULL,  -- conflict: 출처끼리 달라 겹치는 시간만 저장
+  source        ENUM('web','hospital') NULL,        -- hospital: 병원이 문자·통화로 직접 알려 줌
+  source_url    VARCHAR(500) NOT NULL DEFAULT '',
+  evidence      VARCHAR(500) NOT NULL DEFAULT '',   -- 근거 문구 원문
+  open_holidays BOOLEAN NOT NULL DEFAULT FALSE,     -- 공휴일 진료가 확인된 경우만 TRUE
+  checked_at    DATETIME NULL,                      -- 영업시간을 확인한 시각
+  tried_at      DATETIME NOT NULL,                  -- 마지막 조사 시각 (못 찾은 경우 포함)
+  CONSTRAINT fk_hinfo_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='영업시간의 출처·확인일. 행이 없으면 샘플·직접 등록';
 
 CREATE TABLE contact_optouts (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -320,13 +334,15 @@ CREATE TABLE hospital_messages (
   direction       ENUM('out','in') NOT NULL,
   phone           VARCHAR(40) NOT NULL,
   content         TEXT NOT NULL,
-  status          ENUM('mock','sent','blocked','received') NOT NULL,
+  status          ENUM('mock','sent','blocked','received','queued','sending','failed','canceled') NOT NULL,  -- queued: 영업시간까지 대기
+  send_at         DATETIME NULL,                    -- 예약 발송 시각 (바로 보낸 문자는 비움)
   chat_room_id    VARCHAR(100) NULL,
   kat_chat_id     VARCHAR(100) NULL,                -- 웹훅 재전송 중복 방지
   ref             VARCHAR(24) AS (CONCAT('C-', call_request_id)) VIRTUAL,
   created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_kat_chat (kat_chat_id),
   KEY ix_msg_request (call_request_id, direction),
+  KEY ix_msg_queue (status, send_at),
   CONSTRAINT fk_msg_request FOREIGN KEY (call_request_id) REFERENCES call_requests(id),
   CONSTRAINT fk_msg_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원과 주고받은 문자';

@@ -9,10 +9,10 @@ import re
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import db, hospitals, partner, sms
+from . import db, hospitals, hours, partner, sms
 from .agent_data import AREA_ALIASES
 from .prompt import validate
-from .worker import KST, iso, next_open
+from .schedule import KST, iso, next_open
 
 
 class ToolError(Exception):
@@ -78,16 +78,38 @@ def _kst(dt: datetime) -> str:
 
 def _hours_text(h: dict) -> str:
     hr = h["hours"]
-    off = ", ".join(DAYS[int(x)] + "요일" for x in hr["closed_days"].split(",") if x.strip())
-    return f"{hr['open_time']}~{hr['close_time']}" + (f", {off} 휴무" if off else "")
+    if not hr["known"]:
+        return "확인되지 않음"
+    groups: dict[tuple, list[int]] = {}
+    for wd, row in hr["days"].items():
+        groups.setdefault(tuple(row), []).append(wd)
+    parts = [("" if len(groups) == 1 else "·".join(DAYS[w] for w in wds) + " ") + f"{a}~{b}" + (f" (점심 {c}~{d})" if c else "")
+             for (a, b, c, d), wds in groups.items()]
+    off = ", ".join(DAYS[w] + "요일" for w in range(7) if w not in hr["days"])
+    return ", ".join(parts) + (f", {off} 휴무" if off else "")
+
+
+def _hours_source(h: dict) -> str:
+    hr = h["hours"]
+    if not hr["known"]:
+        return ""
+    if not hr["checked_at"]:
+        return " (샘플)"
+    day = datetime.fromisoformat(hr["checked_at"]).astimezone(KST).date()
+    return f" ({'병원에 직접' if hr['source'] == 'hospital' else '웹에서'} {day} 확인{', 출처끼리 달라 겹치는 시간만' if hr['status'] == 'conflict' else ''})"
+
+
+def _with_hours(h: dict, ctx: dict) -> dict:
+    """연락 전에 영업시간을 모르거나 오래됐으면 웹에서 찾아 온다 (환자 정보는 넘기지 않음)."""
+    return hours.ensure(ctx["db"], h, ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
 
 
 def _summary(h: dict, ctx: dict) -> dict:
     now = _now(ctx)
     nxt = next_open(h["hours"], now, CALL_SEC)
     return {**{k: h[k] for k in ("id", "name", "partner", "area", "address", "phone", "departments", "procedures", "interpreter")},
-            "hours": _hours_text(h) + " (샘플)",
-            "call_window": {"now": _kst(now), "open_now": bool(nxt and nxt <= now), "next_open": _kst(nxt) if nxt else None}}
+            "hours": _hours_text(h) + _hours_source(h),
+            "call_window": {"known": h["hours"]["known"], "now": _kst(now), "open_now": bool(nxt and nxt <= now), "next_open": _kst(nxt) if nxt else None}}
 
 
 def _booking_id(bid: str) -> int:
@@ -121,21 +143,23 @@ def _call_request(ctx: dict, rid: str) -> dict:
 def send_hospital_message(inp, ctx):
     rid = _str(inp, "request_id")
     r = _call_request(ctx, rid)
-    content = _str(inp, "content")
-    if not ctx["approve"]({"name": r["name"], "phone": r["phone"]}, {"sms": content, "ref": rid}):
+    content = _sms_text(ctx, r["hospital_id"], _str(inp, "content"))
+    h = _with_hours(hospitals.get(ctx["db"], r["hospital_id"]), ctx)
+    if not ctx["approve"]({"name": r["name"], "phone": r["phone"]}, {"sms": content, "ref": rid, "send_at": _sms_at(h, ctx)}):
         return {"sent": False, "message": "사용자가 문자 발송을 확인하지 않았습니다. 보내지 않았습니다."}
     try:
-        out = sms.send(ctx["db"], rid, {"id": r["hospital_id"], "phone": r["phone"]}, content)
+        out = sms.deliver(ctx["db"], rid, h["id"], content, _now(ctx))
     except ValueError as e:
         raise ToolError(str(e))
-    return {"request_id": rid, "hospital": r["name"], "status": out["status"], "message": SMS_STATUS[out["status"]]}
+    return {"request_id": rid, "hospital": r["name"], **_sms_result(out)}
 
 
 def get_hospital_messages(inp, ctx):
     rid = _str(inp, "request_id")
     r = _call_request(ctx, rid)
     return {"request_id": rid, "hospital": r["name"],
-            "messages": [{"from": "우리" if m["direction"] == "out" else "병원", **{k: m[k] for k in ("content", "status", "created_at")}}
+            "messages": [{"from": "우리" if m["direction"] == "out" else "병원", **{k: m[k] for k in ("content", "status", "created_at")},
+                          **({"send_at": _kst(datetime.fromisoformat(m["send_at"]))} if m["status"] == "queued" else {})}
                          for m in sms.thread(ctx["db"], rid)]}
 
 
@@ -253,21 +277,42 @@ def send_inquiry_sms(inp, ctx):
     h = _hospital(inp, ctx)
     if h["partner"]:
         raise ToolError("파트너 병원은 get_hospital_profile·get_slots·request_booking 으로 처리하세요.")
-    proc, content = _str(inp, "procedure"), _str(inp, "content")
-    if not ctx["approve"]({"name": h["name"], "phone": h["phone"]}, {"sms": content, "ref": "새 문자 문의"}):
+    proc, content = _str(inp, "procedure"), _sms_text(ctx, h["id"], _str(inp, "content"))
+    h = _with_hours(h, ctx)
+    if not ctx["approve"]({"name": h["name"], "phone": h["phone"]}, {"sms": content, "ref": "새 문자 문의", "send_at": _sms_at(h, ctx)}):
         return {"sent": False, "message": "사용자가 문자 발송을 확인하지 않았습니다. 보내지 않았습니다."}
     path = ctx["db"]
     # status 'sms': 발신 워커는 queued 만 집으므로 전화가 걸리지 않는다
     rid = db.run(path, "INSERT INTO call_requests (hospital_id, payload, status, user_id) VALUES (?, ?, 'sms', ?)", h["id"],
                  json.dumps({"procedure": proc, "purpose": "문자 문의", "slots": []}, ensure_ascii=False), ctx.get("user_id")).lastrowid
     try:
-        out = sms.send(path, f"C-{rid}", h, content)
+        out = sms.deliver(path, f"C-{rid}", h["id"], content, _now(ctx))
     except ValueError as e:
         db.run(path, "DELETE FROM call_requests WHERE id = ?", rid)
         raise ToolError(str(e))
     if out["status"] == "blocked":
         db.run(path, "UPDATE call_requests SET status = 'blocked', note = 'ALLOWED_TEST_NUMBERS 에 없는 번호' WHERE id = ?", rid)
-    return {"request_id": f"C-{rid}", "hospital": h["name"], "status": out["status"], "message": SMS_STATUS[out["status"]]}
+    return {"request_id": f"C-{rid}", "hospital": h["name"], **_sms_result(out)}
+
+
+def _sms_text(ctx: dict, hid: int, content: str) -> str:
+    """승인을 묻기 전에 길이·수신거부부터 확인."""
+    try:
+        return sms.check(ctx["db"], hid, content)
+    except ValueError as e:
+        raise ToolError(str(e))
+
+
+def _sms_at(h: dict, ctx: dict) -> str | None:
+    at = sms.planned(h, _now(ctx))
+    return _kst(at) if at else None
+
+
+def _sms_result(out: dict) -> dict:
+    if out["status"] == "queued":
+        at = _kst(datetime.fromisoformat(out["send_at"]))
+        return {"status": "queued", "send_at": at, "message": f"지금은 병원 영업시간이 아니어서 {at}에 보내도록 예약했습니다. 보내기 전에는 change_or_cancel 로 취소할 수 있습니다."}
+    return {"status": out["status"], "message": SMS_STATUS[out["status"]]}
 
 
 SMS_STATUS = {"mock": "모의 발송으로 기록했습니다(SMS_MODE=kat 이 아니라 실제로 보내지 않음).",
@@ -289,6 +334,12 @@ def place_inquiry_call(inp, ctx):
         req = validate(data, ctx["today"])
     except ValueError as e:
         raise ToolError(str(e))
+    if h["opted_out"]:
+        raise ToolError(f"{h['name']} 은 AI 전화 수신을 거부한 병원입니다. 전화할 수 없습니다.")
+    fallback = _str(inp, "fallback_sms", False)
+    if fallback:
+        req["fallback_sms"] = _sms_text(ctx, h["id"], fallback)
+    h = _with_hours(h, ctx)
     dial = _dial_at(h, inp, ctx, req)
     if not ctx["approve"](h, {**req, "dial_at": _kst(dial)}):
         return {"approved": False, "message": "사용자가 AI 전화 발신을 승인하지 않았습니다. 전화를 걸지 않았습니다."}
@@ -301,13 +352,16 @@ def place_inquiry_call(inp, ctx):
 
 def _dial_at(h: dict, inp: dict, ctx: dict, req: dict) -> datetime:
     """발신 시각: 에이전트가 정한 call_at, 없으면 지금. 영업시간 밖이면 에이전트가 시각을 정하도록 오류로 돌려준다."""
-    now, hours = _now(ctx), _hours_text(h)
+    now, open_hours = _now(ctx), _hours_text(h)
+    if not h["hours"]["known"]:
+        raise ToolError(f"{h['name']} 의 영업시간을 웹에서도 확인하지 못해 전화할 수 없습니다. send_inquiry_sms 로 용건과 함께 영업시간을 문의하세요. "
+                        "문자는 평일 낮에 보내집니다.")
     raw = _str(inp, "call_at", False)
     if raw is None:
         if next_open(h["hours"], now, CALL_SEC) == now:
             return now
         nxt = next_open(h["hours"], now, CALL_SEC)
-        raise ToolError(f"지금({_kst(now)})은 {h['name']} 영업시간({hours})이 아니라 전화를 받지 않습니다. "
+        raise ToolError(f"지금({_kst(now)})은 {h['name']} 영업시간({open_hours})이 아니라 전화를 받지 않습니다. "
                         f"다음 영업 시작은 {_kst(nxt) if nxt else '없음'} 입니다. 언제 걸지 정해 call_at 으로 다시 요청하고, 사용자에게 이유와 시각을 알리세요.")
     try:
         at = datetime.fromisoformat(raw).replace(tzinfo=KST)
@@ -316,7 +370,7 @@ def _dial_at(h: dict, inp: dict, ctx: dict, req: dict) -> datetime:
     if at < now - timedelta(minutes=1):
         raise ToolError(f"call_at 이 지난 시각입니다 (지금 {_kst(now)})")
     if next_open(h["hours"], at, CALL_SEC) != at:
-        raise ToolError(f"call_at {_kst(at)} 은 영업시간({hours}) 밖이거나 통화가 마감 전에 끝나지 않습니다")
+        raise ToolError(f"call_at {_kst(at)} 은 영업시간({open_hours}) 밖이거나 통화가 마감 전에 끝나지 않습니다")
     first = min(datetime.fromisoformat(f"{s['date']} {s['from']}").replace(tzinfo=KST) for s in req["slots"])
     if at >= first - timedelta(hours=1):
         raise ToolError(f"call_at 은 첫 희망 시간({_kst(first)})보다 1시간 이상 앞서야 합니다. 그 뒤에 문의하면 늦습니다")
@@ -364,6 +418,31 @@ def record_call_outcome(inp, ctx):
     return {"request_id": rid, "outcome": out, "message": "통화 결과를 기록했습니다. '내 예약'에 반영됩니다."}
 
 
+def check_hospital_hours(inp, ctx):
+    h = _with_hours(_hospital(inp, ctx), ctx)
+    return {**_summary(h, ctx), "source_url": h["hours"]["source_url"] or None, "open_on_holidays": h["hours"]["open_holidays"],
+            "message": "공휴일에는 진료가 확인된 병원만 연락합니다." if h["hours"]["known"]
+            else "웹에서도 영업시간을 찾지 못했습니다. 지어내지 말고, 문의가 필요하면 send_inquiry_sms 로 영업시간을 함께 물으세요."}
+
+
+def record_hospital_hours(inp, ctx):
+    rid = _str(inp, "request_id")
+    r = _call_request(ctx, rid)
+    quote = hours.squash(_str(inp, "quote"))
+    said = [m["content"] for m in sms.thread(ctx["db"], rid) if m["direction"] == "in"]
+    call = db.one(ctx["db"], "SELECT transcript FROM calls WHERE call_request_id = ? AND transcript IS NOT NULL ORDER BY id DESC LIMIT 1", r["id"])
+    said += [ln.get("text") for ln in json.loads(call["transcript"]) if ln.get("role") != "agent"] if call else []
+    if len(quote) < 3 or not any(quote in hours.squash(s) for s in said):
+        raise ToolError("quote 가 병원이 보낸 문자나 통화 내용에 없습니다. 병원이 말한 문구를 그대로 옮기세요")
+    try:
+        days = hours.clean_days(inp.get("days"))
+    except ValueError as e:
+        raise ToolError(str(e))
+    hours.save(ctx["db"], r["hospital_id"], days, _now(ctx), status="found", source="hospital", evidence=_str(inp, "quote"),
+               open_holidays=inp.get("open_on_holidays") is True)
+    return {"hospital": r["name"], "hours": _hours_text(hospitals.get(ctx["db"], r["hospital_id"])), "message": "병원이 알려 준 영업시간을 저장했습니다."}
+
+
 def change_or_cancel(inp, ctx):
     bid, action = _str(inp, "booking_id"), _str(inp, "action")
     if action not in ("change", "cancel"):
@@ -374,6 +453,10 @@ def change_or_cancel(inp, ctx):
             raise ToolError(f"없는 요청입니다: {bid}")
         if action == "change":
             raise ToolError("비파트너 병원 예약 변경은 새 AI 전화가 필요합니다. 사용자에게 새 희망 시간을 받아 place_inquiry_call 을 다시 요청하세요.")
+        if sms.cancel_queued(ctx["db"], r["id"]):
+            if not any(m["status"] in ("mock", "sent", "received") for m in sms.thread(ctx["db"], bid)):
+                db.run(ctx["db"], "UPDATE call_requests SET status = 'canceled', note = '사용자 취소' WHERE id = ? AND status = 'sms'", r["id"])
+            return {"request_id": bid, "status": "canceled", "message": "보내기 전이라 예약한 문자를 취소했습니다."}
         cur = db.run(ctx["db"], "UPDATE call_requests SET status = 'canceled', note = '사용자 취소' WHERE id = ? AND status IN ('draft', 'queued')", r["id"])
         if not cur.rowcount:
             raise ToolError(f"이미 통화가 진행됐거나 끝난 요청입니다 (상태: {r['status']}). 병원에 잡힌 예약 취소는 새 AI 전화가 필요합니다.")
@@ -443,7 +526,8 @@ def escalate_red_flag(inp, ctx):
 
 FUNCS = {f.__name__: f for f in (search_hospitals, get_hospital_profile, show_hospital_map, get_procedure_card, plan_itinerary, get_slots,
                                  request_booking, place_inquiry_call, send_inquiry_sms, list_my_bookings, get_request_status, record_call_outcome, change_or_cancel,
-                                 join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, escalate_red_flag)}
+                                 join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, check_hospital_hours,
+                                 record_hospital_hours, escalate_red_flag)}
 
 
 def execute(name: str, inp: dict, ctx: dict) -> tuple[str, bool]:
@@ -504,13 +588,23 @@ TOOLS = [
                                      "items": _obj({"date": DATE, "from": {**S, "description": "HH:MM"}, "to": {**S, "description": "HH:MM"}}, ["date", "from", "to"])},
                            "need_interpreter": {"type": "boolean"},
                            "notes": {**S, "description": "병원에 전할 참고 사항 (100자 이내, 건강 정보·연락처 제외. 희망 시간·통역은 다른 칸에 이미 있으니 반복하지 않는다)"},
-                           "call_at": {**S, "description": "발신 시각 'YYYY-MM-DD HH:MM' (한국 시간). 병원의 hours·call_window 를 보고 에이전트가 정한다. 지금 영업 중이고 바로 걸 거면 비운다"}},
+                           "call_at": {**S, "description": "발신 시각 'YYYY-MM-DD HH:MM' (한국 시간). 병원의 hours·call_window 를 보고 에이전트가 정한다. 지금 영업 중이고 바로 걸 거면 비운다"},
+                           "fallback_sms": {**S, "description": "병원이 끝내 전화를 받지 않을 때 대신 보낼 문자 (500자 이내, 한국어, send_inquiry_sms 와 같은 규칙). 전화 승인 때 사용자가 함께 확인한다"}},
                           ["hospital_id", "procedure", "slots"])},
     {"name": "send_inquiry_sms",
      "description": "비파트너 병원에 서비스 번호로 문자 문의(가격, 예약 가능 시간, 통역, 예약 요청)를 보낸다. 급하지 않거나, 영업시간 밖이거나, 사용자가 문자를 원하거나, 질문이 간단할 때 전화 대신 쓴다. 보내기 전에 앱에서 사용자가 문안을 확인한다. 병원 답장은 '병원 문자 도착' 이벤트로 온다. 병원이 읽으므로 한국어 존댓말로 쓰고, 외국인 환자 대신 보내는 AI 컨시어지라고 밝힌다. 환자 전화번호·이메일·건강 정보는 넣지 않는다.",
      "input_schema": _obj({"hospital_id": HID, "procedure": S,
                            "content": {**S, "description": "병원에 보낼 문자 (500자 이내, 한국어). 희망 날짜·시간이 있으면 넣는다"}},
                           ["hospital_id", "procedure", "content"])},
+    {"name": "check_hospital_hours",
+     "description": "병원 영업시간을 확인한다. 저장된 정보가 없거나 오래됐으면 병원 홈페이지 등 웹에서 찾아 저장한다(수십 초 걸릴 수 있음). 사용자가 영업시간을 묻는데 '확인되지 않음'이거나 연락할 시각을 정하기 전에 모를 때 호출한다. 전화·문자 툴은 스스로 같은 확인을 하므로 그 앞에 꼭 부를 필요는 없다.",
+     "input_schema": _obj({"hospital_id": HID}, ["hospital_id"])},
+    {"name": "record_hospital_hours",
+     "description": "병원이 문자나 통화로 알려 준 영업시간을 저장한다. 병원 답에 요일별 진료시간이 분명히 있을 때만 호출한다.",
+     "input_schema": _obj({"request_id": {**S, "description": "C-숫자"},
+                           "quote": {**S, "description": "영업시간을 말한 병원 문구 그대로"},
+                           "days": {"type": "array", "items": hours.DAY_SCHEMA},
+                           "open_on_holidays": {"type": "boolean", "description": "공휴일에도 진료한다고 병원이 말했으면 true"}}, ["request_id", "quote", "days"])},
     {"name": "list_my_bookings",
      "description": "지금 사용자(로그인한 회원)의 파트너 예약(P-), AI 전화 요청(C-), 빈자리 대기 등록 목록을 가져온다. 사용자가 자기 예약을 묻는데 예약번호를 모를 때(새 대화를 시작했을 때 등) 먼저 호출한다.",
      "input_schema": _obj({}, [])},

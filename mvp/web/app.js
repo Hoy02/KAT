@@ -126,7 +126,8 @@ function callCard(ev) {
     <p>승인하면 MVP 발신 대기열에 들어갑니다. MVP 서버가 켜져 있으면 실제로 전화가 걸립니다.</p>
     <dl><dt>병원</dt><dd>${esc(ev.hospital)}</dd><dt>번호</dt><dd class="mono">${esc(ev.phone)}</dd>
     <dt>시술</dt><dd>${esc(ev.procedure)} (${esc(ev.purpose)})</dd><dt>희망 시간</dt><dd class="mono">${esc(slots)}</dd>
-    ${ev.dial_at ? `<dt>발신 예정</dt><dd class="mono">${esc(ev.dial_at)}</dd>` : ""}</dl>
+    ${ev.dial_at ? `<dt>발신 예정</dt><dd class="mono">${esc(ev.dial_at)}</dd>` : ""}
+    ${ev.fallback_sms ? `<dt>받지 않으면</dt><dd class="approve__fallback">이 문자를 대신 보냅니다: ${esc(ev.fallback_sms)}</dd>` : ""}</dl>
     <div class="approve__actions"><button type="button" class="btn btn--primary" data-yes="true">대기열에 넣기</button>
     <button type="button" class="btn" data-yes="false">승인하지 않음</button></div>`, "approve");
 }
@@ -135,6 +136,7 @@ function approvalCard(ev) {
   const el = ev.sms !== undefined ? add(`<h3>병원에 이 문자를 보낼까요?</h3>
     <p>서비스 번호로 병원에 보냅니다. 답장이 오면 AI 컨시어지가 정리해 알려 드립니다.</p>
     <dl><dt>병원</dt><dd>${esc(ev.hospital)}</dd><dt>번호</dt><dd class="mono">${esc(ev.phone)}</dd>
+    ${ev.send_at ? `<dt>보낼 시각</dt><dd class="mono">${esc(ev.send_at)} (지금은 영업시간이 아님)</dd>` : ""}
     <dt>내용</dt><dd class="approve__sms">${esc(ev.sms)}</dd></dl>
     <div class="approve__actions"><button type="button" class="btn btn--primary" data-yes="true">보내기</button>
     <button type="button" class="btn" data-yes="false">보내지 않음</button></div>`, "approve") : callCard(ev);
@@ -153,7 +155,7 @@ function resolveApproval(ok) {
   if (!el) return;
   delete el.dataset.pending;
   el.querySelector(".approve__actions").outerHTML =
-    `<p class="approve__result">${el.querySelector(".approve__sms") ? (ok ? "확인했습니다. 문자를 보냅니다." : "보내지 않았습니다.")
+    `<p class="approve__result">${el.querySelector(".approve__sms") ? (ok ? "확인했습니다. 병원 영업시간에 맞춰 문자를 보냅니다." : "보내지 않았습니다.")
       : (ok ? "승인했습니다. 발신 대기열에 넣었습니다." : "승인하지 않았습니다. 전화를 걸지 않습니다.")}</p>`;
 }
 
@@ -470,6 +472,7 @@ function renderMine(d) {
   if (d.calls.length) parts.push(`<h3>AI 전화·문자 문의</h3><ul class="mine__list">${d.calls.map((c) => { const o = c.outcome || {}; return card(
     `${esc(c.id)} ${esc(c.hospital || "")}`, rows({ 시술: c.procedure, 희망: (c.slots || []).map((x) => `${x.date} ${x.from}~${x.to}`).join(", "),
       발신: c.status === "queued" && c.next_at && new Date(c.next_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "short", timeStyle: "short" }),
+      "문자 예약": c.sms_at && new Date(c.sms_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "short", timeStyle: "short" }),
       일시: o.date && o.time && `${o.date} ${o.time}`, 가격: o.price, 통역: o.interpreter, 병원: o.notes, 메모: c.note }),
     c.outcome ? `<span class="pill ${o.result === "confirmed" ? "pill--confirmed" : "pill--alternative"}">${OUT_KO[o.result]}</span>`
       : `<span class="pill">${esc(CALL_KO[c.status] || c.status)}</span>`); }).join("")}</ul>`);

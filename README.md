@@ -11,11 +11,13 @@ Claude 에이전트가 대화에 맞춰 툴을 골라 병원을 찾고, 파트�
 |---|---|
 | `mvp/web.py`, `mvp/web/` | 웹 테스트 콘솔 (환자 채팅 화면 `/`, 병원 관리자 대시보드 `/admin`) |
 | `mvp/agent.py` | 에이전트 대화 루프, 시스템 지시문, 터미널용 CLI |
-| `mvp/agent_tools.py` | 에이전트 툴 19개 (정의와 구현) |
+| `mvp/agent_tools.py` | 에이전트 툴 21개 (정의와 구현) |
 | `mvp/agent_data.py`, `data/hira_sample10.csv`, `mvp/seed_mysql.py` | 샘플 병원·시술 데이터와 MySQL 적재 |
 | `mvp/partner.py` | 파트너 병원 예약 시스템 (예약, 예약 가능 시간, 병원 정보, 예약 후 안내) |
 | `mvp/followup.py` | 방문 전 리마인더, 시술 후 경과 확인 |
-| `mvp/sms.py` | 비파트너 병원과 문자 주고받기 (KAT 채팅방 API, 웹훅 수신) |
+| `mvp/sms.py` | 비파트너 병원과 문자 주고받기 (KAT 채팅방 API, 웹훅 수신, 영업시간 예약 발송) |
+| `mvp/schedule.py` | 연락 시각 계산 (요일별 영업시간, 점심시간, 공휴일) |
+| `mvp/hours.py` | 병원 영업시간 웹 조사 (환자 정보와 분리된 별도 Claude 호출) |
 | `mvp/users.py` | 회원가입, 회원 정보 |
 | `mvp/server.py`, `mvp/worker.py` | AI 전화 발신 작업자, KAT 웹훅 수신 |
 | `mvp/prompt.py`, `mvp/speech.py`, `mvp/kat.py` | 통화 지시문 조립, 한국어 발음 변환, KAT 공용 함수 |
@@ -42,10 +44,13 @@ Claude 에이전트 ── 툴 선택 ──┬─ 파트너 병원: 예약 요�
 1. **찾기:** 지역·시술·통역 언어로 병원을 찾고, 가격·의료진·위치(지도)·시술 정보를 안내합니다.
 2. **예약 (파트너 병원):** 예약 가능 시간을 보고 사전 질문에 답을 받아 예약을 요청합니다. 병원이 관리자 화면에서 확정하면 에이전트가 병원이 등록한 "예약 후 안내"를 전합니다.
 3. **문의·예약 (비파트너 병원):** 전화나 문자 중 상황에 맞게 고릅니다(급하면 전화, 간단하거나 영업시간 밖이면 문자). 전화는 영업시간을 보고 걸 시각을 정하고, 통화 기록을 읽어 결과(확정, 불가, 확인 필요)를 기록합니다. 확정 뒤 병원에 시술 전 안내를 문자로 요청할 수 있고, 병원 답장은 정리해서 알립니다.
+   - **영업시간을 모르면** 병원 홈페이지 등을 찾아 출처·근거 문구와 함께 저장합니다. 출처끼리 다르면 겹치는 시간만 씁니다. 끝내 모르면 전화하지 않고 평일 낮에 문자로 묻습니다.
+   - **영업시간이 아니면** 전화는 에이전트가 정한 시각에, 문자는 다음 영업시간에 나갑니다. 점심시간과 공휴일을 피합니다.
+   - **받지 않으면** 다른 시간대에 한 번 더 걸고, 그래도 안 받으면 전화 승인 때 함께 확인한 문자로 문의합니다. 거절한 병원에는 문자를 보내지 않습니다.
 4. **먼저 말 걸기:** 병원 확정·제안·거절, 통화 결과, 병원 문자 도착, 방문 전날 19시·당일 2시간 전 리마인더, 시술 다음 날·3일째 경과 확인 때 에이전트가 먼저 안내합니다.
 5. **안전:** 예약·변경·취소·전화·문자는 사용자 확인 뒤에만 합니다. 위험 신호(심한 통증, 출혈, 고열 등)를 들으면 다른 답보다 먼저 응급 안내를 합니다.
 
-## 툴 목록 (19개)
+## 툴 목록 (21개)
 
 | 구분 | 툴 | 하는 일 |
 |---|---|---|
@@ -65,6 +70,8 @@ Claude 에이전트 ── 툴 선택 ──┬─ 파트너 병원: 예약 요�
 | | `record_call_outcome` | 통화 기록·문자 답장을 읽고 결과 기록 |
 | | `send_hospital_message` | 문의한 병원에 추가 문자 (시술 전 안내 요청 등) |
 | | `get_hospital_messages` | 병원과 주고받은 문자 기록 |
+| | `check_hospital_hours` | 영업시간 확인, 모르거나 오래됐으면 웹에서 조사 |
+| | `record_hospital_hours` | 병원이 문자·통화로 알려 준 영업시간 저장 |
 | 공통 | `list_my_bookings` | 로그인한 회원의 예약·문의·대기 목록 |
 | | `get_request_status` | 예약(P-)·문의(C-) 상태와 통화 기록 |
 | | `escalate_red_flag` | 위험 신호 시 119·병원 연락처 안내 |
@@ -81,6 +88,12 @@ cp .env.example .env    # 값 채우기 (.env 는 커밋·공유하지 마세요
 mysqlsh --sql -u <사용자> -D ai-call -f docs/schema_mysql.sql   # 테이블 생성 (있던 테이블은 지우고 새로 만듦)
 python -m mvp.seed_mysql                                        # 샘플 병원·시술·파트너 정보 적재
 python -m mvp.crypto newkey                                     # 나온 값을 .env 의 MVP_DATA_KEY 에
+```
+
+이미 쓰던 DB 라면 `schema_mysql.sql` 을 다시 실행하지 말고(데이터가 지워짐) 이 파일만 한 번 실행합니다.
+
+```bash
+mysqlsh --sql -u <사용자> -D ai-call -f docs/migrations/2026-12-23_contact_hours.sql
 ```
 
 저장소는 MySQL 8.0 입니다 (`.env` 의 `MYSQL_*`, `MVP_DB=mysql:ai-call`). 테스트(`python -m unittest discover -s tests -t .`)는 별도 스키마 `ai-call_test` 를 만들어 씁니다.
@@ -117,6 +130,8 @@ Quick Tunnel 주소는 실행할 때마다 바뀌므로 다시 켜면 웹훅도 
 ```bash
 python -m mvp.agent      # 터미널에서 에이전트와 대화 (승인은 y/N)
 python call.py           # 단독 AI 전화 PoC
+python -m mvp.hours 305           # 그 병원의 영업시간을 웹에서 조사 (유료: 검색 요금 + 토큰)
+python -m mvp.hours --missing 20  # 영업시간을 모르는 비파트너 병원을 최대 20곳 조사
 ```
 
 ## 환경 변수
@@ -129,6 +144,7 @@ python call.py           # 단독 AI 전화 PoC
 | `KAT_WEBHOOK_SECRET`, `MVP_API_TOKEN` | 웹훅 서명 검증, MVP API 토큰 |
 | `SMS_MODE`, `KAT_SMS_CHANNEL_ID` | `kat` 이면 실제 문자 발송, 비우면 모의 발송 / 문자 채널 |
 | `ANTHROPIC_API_KEY`, `AGENT_MODEL`, `AGENT_EFFORT` | Claude 인증, 모델(`claude-haiku-5-5` 권장: 반복 테스트), 추론 깊이 |
+| `HOURS_MODEL` | 영업시간 조사에 쓸 모델 (비우면 `AGENT_MODEL`) |
 | `KAKAO_JS_KEY` | 지도 카드용 카카오 JavaScript 키 (`http://localhost:5173` 도메인 등록) |
 | `KAT_MAX_CALL_SEC`, `TRANSCRIPT_WAIT_SEC`, `MVP_DB`, `MVP_PORT`, `WEB_PORT` | 통화 시간, 받아쓰기 대기, DB 경로, 포트 |
 | `MVP_DATA_KEY` | 사전 질문 답변 암호화 키 (`python -m mvp.crypto newkey`). 잃어버리면 복구 불가, 따로 백업 |
@@ -137,6 +153,8 @@ python call.py           # 단독 AI 전화 PoC
 ## 알아 둘 점
 
 - **테스트 전용입니다.** 회원은 이메일·비밀번호로 로그인하지만 웹 콘솔의 대화 세션은 하나라서 여러 사람이 동시에 쓸 수 없습니다. 관리자 세션은 메모리에 있어 서버를 다시 켜면 다시 로그인해야 합니다. 외부에 공개하기 전에 회원별 세션과 HTTPS 가 필요합니다.
+- 실제 문자(`SMS_MODE=kat`)의 예약 발송은 `mvp.server` 가 켜져 있어야 나갑니다. 테스트 시계는 모의 문자에만 적용됩니다.
+- 영업시간 조사는 이미지로만 올린 시간표나 자바스크립트로 그리는 페이지를 읽지 못합니다. 임시공휴일은 `holidays` 패키지를 갱신해야 반영됩니다.
 - 전화·문자는 비용이 듭니다. `LIVE_CALLS` 를 비워 두면 허용 번호로만 나갑니다.
 - 회원가입 동의 문구, 건강 정보 처리, 병원 문자 보관 기간, 리마인더·경과 확인 문항은 샘플이며 법무·의료 검토가 필요합니다.
 - 같은 병원에 여러 환자의 문자 문의가 동시에 열려 있으면 병원 답장은 가장 최근 건에 붙습니다.

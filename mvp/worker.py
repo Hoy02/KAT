@@ -5,35 +5,15 @@
 """
 
 import json
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
-from . import db, hospitals, retention
+from . import db, hospitals, retention, sms
 from .kat import DONE, digits, fetch_transcript, mask
 from .prompt import build
+from .schedule import KST, iso, next_open, retry_time
 
-KST = timezone(timedelta(hours=9))  # 한국은 서머타임이 없어 고정 오프셋으로 충분
 MAX_ATTEMPTS = 2                    # 받지 않음·통화 중일 때 최대 발신 횟수 (재발신 제한)
-RETRY_AFTER = timedelta(minutes=10)
-
-
-def iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-def next_open(h: dict, now: datetime, call_sec: int) -> datetime | None:
-    """통화가 영업시간 안에 끝날 수 있는 가장 이른 시각. 없으면 None.
-    shortcut: 공휴일·점심시간은 보지 않음. 병원 관리자 페이지에서 휴진일을 받으면 함께 확인할 것"""
-    local = now.astimezone(KST)
-    closed = {int(x) for x in h["closed_days"].split(",") if x.strip()}
-    for i in range(8):
-        d = (local + timedelta(days=i)).date()
-        if d.weekday() in closed:
-            continue
-        start = datetime.combine(d, time.fromisoformat(h["open_time"]), KST)
-        latest = datetime.combine(d, time.fromisoformat(h["close_time"]), KST) - timedelta(seconds=call_sec)
-        if local <= latest and start <= latest:
-            return max(start, local)
-    return None
+RETRY_AFTER = timedelta(minutes=10)  # 통화 중이거나 급한 건. 받지 않았으면 다른 시간대에 다시 건다
 
 
 class Worker:
@@ -50,6 +30,26 @@ class Worker:
             db.add_event(self.cfg["db"], f"C-{rid}", f"AI 전화 문의 C-{rid} 가 {ko}",
                          {"request_id": f"C-{rid}", "status": kw["status"], "note": kw.get("note")})
 
+    def _sms_instead(self, req: dict, h: dict, why: str, now: datetime) -> bool:
+        """전화로 연락하지 못했을 때, 사용자가 전화와 함께 승인해 둔 문자가 있으면 그 문자로 문의한다."""
+        text, path, ref = db.payload(req).get("fallback_sms"), self.cfg["db"], f"C-{req['id']}"
+        if not text:
+            return False
+        ends = [datetime.fromisoformat(f"{s['date']} {s['to']}").replace(tzinfo=KST) for s in db.payload(req).get("slots") or []]
+        if ends and (sms.planned(h, now) or now) >= max(ends):  # 희망 시간이 다 지난 뒤에 나갈 문자는 보내지 않는다
+            return False
+        try:
+            out = sms.deliver(path, ref, h["id"], text, now)
+        except Exception as e:  # 수신거부, KAT 오류: 문자로 바꾸지 못했으니 원래대로 실패 처리
+            print(f"[문자 전환 실패] {ref}: {type(e).__name__}")
+            return False
+        if out["status"] == "blocked":
+            return False
+        self._set_req(req["id"], status="sms", note=f"{why}: 승인한 문자로 문의")
+        db.add_event(path, ref, f"AI 전화 문의 {ref} 를 문자 문의로 바꿨습니다",
+                     {"request_id": ref, "kind": "call_to_sms", "reason": why, "sms_status": out["status"], "send_at": out.get("send_at")})
+        return True
+
     def dial(self, req: dict, now: datetime) -> None:
         c = self.cfg
         h = hospitals.get(c["db"], req["hospital_id"])
@@ -60,7 +60,8 @@ class Worker:
             return self._set_req(req["id"], status="blocked", note=f"테스트 모드: 허용 번호가 아님 ({mask(phone)})")
         when = next_open(h["hours"], now, c["time_limit"])
         if when is None:
-            return self._set_req(req["id"], status="blocked", note="발신 가능한 영업시간이 없음")
+            why = "발신 가능한 영업시간이 없음" if h["hours"]["known"] else "영업시간을 확인하지 못함"
+            return self._sms_instead(req, h, why, now) or self._set_req(req["id"], status="blocked", note=why)
         if when > now:
             return self._set_req(req["id"], next_at=iso(when), note="영업시간까지 대기")
 
@@ -97,7 +98,14 @@ class Worker:
         if st == "COMPLETED":
             pass  # 요청은 calling 으로 두고 tick 에서 대화 기록을 가져온 뒤 done
         elif st in ("NO_ANSWER", "BUSY") and req["attempts"] < MAX_ATTEMPTS:
-            self._set_req(req["id"], status="queued", next_at=iso(now + RETRY_AFTER), note=f"{st}: 다시 걸 예정")
+            when = now + RETRY_AFTER
+            if st == "NO_ANSWER":
+                slots = db.payload(req).get("slots") or []
+                first = min((datetime.fromisoformat(f"{s['date']} {s['from']}").replace(tzinfo=KST) for s in slots), default=None)
+                when = retry_time(hospitals.get(c["db"], req["hospital_id"])["hours"], now, first, c["time_limit"], RETRY_AFTER)
+            self._set_req(req["id"], status="queued", next_at=iso(when), note=f"{st}: 다시 걸 예정")
+        elif st in ("NO_ANSWER", "BUSY") and self._sms_instead(req, hospitals.get(c["db"], req["hospital_id"]), f"{st} {req['attempts']}회", now):
+            pass
         else:
             self._set_req(req["id"], status="failed", note=f"통화 결과: {st}")
         return True
@@ -110,6 +118,11 @@ class Worker:
                 self.dial(req, now)
             except Exception as e:  # KAT 오류 등: 자동 재시도하지 않고 운영자가 확인 후 다시 승인
                 self._set_req(req["id"], status="failed", note=f"발신 오류: {e}")
+
+        try:
+            sms.flush(c["db"], now)  # 영업시간까지 기다리던 문자
+        except Exception as e:
+            print(f"[예약 문자 오류] {type(e).__name__}")
 
         # 웹훅이 오지 않은 통화만 드물게 직접 조회
         stale = iso(now - timedelta(seconds=c["time_limit"] + 120))

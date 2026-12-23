@@ -442,7 +442,8 @@ def my_bookings(path: str, user_id=None) -> dict:
     """테스트 콘솔의 '내 예약': 파트너 예약, AI 전화 요청, 대기 등록. user_id 가 있으면 그 회원 것만"""
     mine, args = ("WHERE user_id = ?", (user_id,)) if user_id is not None else ("", ())
     bookings = [view(path, b["id"]) for b in db.rows(path, f"SELECT id FROM bookings {mine} ORDER BY id DESC", *args)]
-    calls = db.rows(path, "SELECT r.id, r.status, r.note, r.outcome, r.next_at, r.created_at, h.name AS hospital, r.payload "
+    calls = db.rows(path, "SELECT r.id, r.status, r.note, r.outcome, r.next_at, r.created_at, h.name AS hospital, r.payload, "
+                          "(SELECT MIN(m.send_at) FROM hospital_messages m WHERE m.call_request_id = r.id AND m.status = 'queued') AS sms_at "
                           f"FROM call_requests r LEFT JOIN hospitals h ON h.id = r.hospital_id {mine.replace('user_id', 'r.user_id')} ORDER BY r.id DESC", *args)
     for c in calls:
         p = json.loads(c.pop("payload"))

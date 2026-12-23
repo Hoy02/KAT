@@ -3,8 +3,8 @@
 실행: python -m mvp.server   (.env 는 call.py 와 같은 값 + KAT_WEBHOOK_SECRET, MVP_API_TOKEN)
 
 API (Authorization: Bearer <MVP_API_TOKEN>)
-  POST /hospitals                    병원 등록 {name, phone, open_time?, close_time?, closed_days?, source?}
-  POST /hospitals/{id}/opt-out       AI 전화 수신거부 등록 (이후 절대 발신 안 함)
+  POST /hospitals                    병원 등록 {name, phone, open_time?, close_time?, closed_days?, source?} (시간을 안 주면 '모름')
+  POST /hospitals/{id}/opt-out       수신거부 등록 {channel?: call(기본)|sms|all} (이후 절대 발신 안 함)
   POST /requests                     문의·예약 요청 만들기 (draft). 본문은 prompt.validate 참고
   POST /requests/{id}/approve        사용자 승인 → 발신 대기열에 넣기
   GET  /requests/{id}                요청 상태와 통화·대화 기록
@@ -113,20 +113,28 @@ def make_handler(worker: Worker, token: str, secret: str):
                     if "closed_days" in data and not re.fullmatch(r"[0-6](,[0-6])*|", str(data["closed_days"])):
                         raise ValueError("closed_days 는 0~6 을 쉼표로 구분합니다 (월=0)")
                     closed = {int(x) for x in str(data.get("closed_days", "6")).split(",") if x}
+                    known = "open_time" in data or "close_time" in data  # 안 준 영업시간을 지어내지 않는다
                     rows = db.batch(path_db, [("INSERT INTO hospitals (name, phone, source) VALUES (?, ?, ?)", name, phone, str(data.get("source") or "API")),
                                               ("SET @h = LAST_INSERT_ID()",)]
                                     + [("INSERT INTO hospital_hours (hospital_id, weekday, open_time, close_time) VALUES (@h, ?, ?, ?)",
-                                        wd, data.get("open_time", "09:00"), data.get("close_time", "18:00")) for wd in range(7) if wd not in closed]
+                                        wd, data.get("open_time", "09:00"), data.get("close_time", "18:00")) for wd in range(7) if known and wd not in closed]
                                     + [("SELECT @h AS id",)])
                     return self._send(201, {"id": rows[0]["id"]})
 
                 if m := re.fullmatch(r"/hospitals/(\d+)/opt-out", self.path):
                     if not db.one(path_db, "SELECT id FROM hospitals WHERE id = ?", int(m[1])):
                         return self._send(404, {"ok": False})
-                    db.batch(path_db, [("INSERT INTO contact_optouts (hospital_id, channel, opted_out_at, recorded_by) "
-                                        "VALUES (?, 'call', UTC_TIMESTAMP(), 'api')", int(m[1])),
-                                       ("UPDATE call_requests SET status = 'blocked', note = 'AI 전화 수신거부 병원' "
-                                        "WHERE hospital_id = ? AND status IN ('draft', 'queued')", int(m[1]))])
+                    channel = data.get("channel", "call")
+                    if channel not in ("call", "sms", "all"):
+                        raise ValueError("channel 은 call, sms, all 중 하나입니다")
+                    stmts = [("INSERT INTO contact_optouts (hospital_id, channel, opted_out_at, recorded_by) "
+                              "VALUES (?, ?, UTC_TIMESTAMP(), 'api')", int(m[1]), channel)]
+                    if channel != "sms":
+                        stmts.append(("UPDATE call_requests SET status = 'blocked', note = 'AI 전화 수신거부 병원' "
+                                      "WHERE hospital_id = ? AND status IN ('draft', 'queued')", int(m[1])))
+                    if channel != "call":
+                        stmts.append(("UPDATE hospital_messages SET status = 'canceled' WHERE hospital_id = ? AND status = 'queued'", int(m[1])))
+                    db.batch(path_db, stmts)
                     return self._send(200, {"ok": True})
 
                 if self.path == "/requests":

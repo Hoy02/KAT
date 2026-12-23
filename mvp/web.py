@@ -43,7 +43,7 @@ class Session:
         # 테스트 시계: 리마인더·경과 확인을 기다리지 않고 보려고 앞당길 수 있다 (MVP 서버의 발신 시각은 실제 시계)
         self.offset = timedelta(0)
         self.ctx.setdefault("clock", lambda: datetime.now(KST) + self.offset)
-        self.client = anthropic.Anthropic()
+        self.client = self.ctx["client"] = anthropic.Anthropic()  # 툴이 영업시간 조사에도 쓴다
         self.messages: list = []
         self.user_id = None  # 로그인한 회원. 없으면 가입 화면을 보여 주고 대화를 받지 않는다
 
@@ -54,10 +54,10 @@ class Session:
     def approve(self, h: dict, req: dict) -> bool:
         self.answer.clear()
         if "sms" in req:  # 병원 문자 발송 확인
-            self.emit("approve", hospital=h["name"], phone=h["phone"], sms=req["sms"])
+            self.emit("approve", hospital=h["name"], phone=h["phone"], sms=req["sms"], send_at=req.get("send_at"))
         else:
             self.emit("approve", hospital=h["name"], phone=h["phone"], procedure=req["procedure"],
-                      purpose=req["purpose"], slots=req["slots"], dial_at=req.get("dial_at"))
+                      purpose=req["purpose"], slots=req["slots"], dial_at=req.get("dial_at"), fallback_sms=req.get("fallback_sms"))
         ok = self.answer.wait(APPROVAL_TIMEOUT) and self.approved
         self.emit("approved" if ok else "declined")
         return ok
@@ -112,6 +112,8 @@ class Session:
             time.sleep(EVENT_POLL)
             try:
                 followup.tick(self.ctx["db"], self.ctx["clock"]())
+                if os.getenv("SMS_MODE") != "kat":  # 모의 문자는 여기서 테스트 시계로, 실제 문자는 mvp.server 작업자만 보낸다
+                    sms.flush(self.ctx["db"], self.ctx["clock"]())
                 self.pump()
             except Exception as e:  # DB 잠김 등: 다음 주기에 다시
                 print(f"이벤트 처리 오류: {e}")

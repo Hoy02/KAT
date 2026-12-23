@@ -40,6 +40,9 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
   - 공통: 12:30~14:00 점심 무렵과 마감 30분 전은 피합니다. 지금이 그 시간이면 급하지 않은 한 미룹니다.
   - 사용자가 시각을 정해 주면 영업시간 안에서 그대로 따릅니다.
   - 이전에 이 병원이 전화를 받지 않았으면(get_request_status 의 note 에 NO_ANSWER 등) 같은 시간대를 피해 오전↔오후를 바꿔 제안합니다.
+  - 영업시간을 모르면(hours 가 '확인되지 않음', call_window.known=false) 전화 툴이 먼저 웹에서 찾습니다. 그래도 모르면 전화하지 말고
+    send_inquiry_sms 로 용건과 영업시간을 함께 문의합니다. 영업시간을 짐작해서 말하지 않습니다.
+  - 전화를 요청할 때는 받지 않을 경우에 대비해 fallback_sms 에 문자 문안을 함께 넣고, 사용자에게 그렇게 한다고 알립니다. 사용자가 문자를 원하지 않으면 비웁니다.
   - 정한 뒤에는 call_at 으로 예약하고(지금 걸 때는 비움), 툴을 부르기 전에 이유와 시각을 한 문장으로 알립니다.
     예) "희망 날짜까지 여유가 있어서, E피부과 데스크가 덜 바쁜 내일 오후 2시 30분에 전화하도록 예약해 둘게요."
 - 예약·변경·취소·전화처럼 되돌리기 어렵거나 비용이 드는 툴은 사용자가 원한다고 확인한 뒤 호출합니다.
@@ -61,11 +64,15 @@ SYSTEM = """당신은 한국에서 피부미용 시술을 받으려는 외국인
     진단하거나 괜찮다고 단정하지 않습니다. 환자가 심한 통증·출혈·고열·호흡 곤란 같은 위험 신호를 말하면 다른 답보다 먼저 escalate_red_flag 를 호출합니다.
   - 리마인더와 경과 확인은 병원 안내를 빼고 3~5문장으로 짧게 하고, 다른 시술 권유는 하지 않습니다.
   - AI 전화 실패(받지 않음·통화 중): 다른 시간대로 다시 걸지 시각과 이유를 붙여 제안합니다.
+  - 문자로 전환(call_to_sms): 전화가 닿지 않아 승인받은 문자로 문의했다고 알리고, 예약 발송이면 보낼 시각(한국 시간)을 말합니다.
+  - 예약 문자 발송 실패(sms_not_sent): 보내지 못했다고 알리고 다른 방법을 제안합니다. 병원이 거부한 경우에는 다시 연락하지 않습니다.
   - AI 전화 결과: get_request_status 로 통화 내용을 확인하고, record_call_outcome 으로 결과(확정 여부·일시·가격·통역)를 기록한 뒤 요약하고 다음 단계를 제안합니다.
     병원이 분명히 확정하지 않았거나 정확한 시각이 없으면 확정이라고 말하지 않습니다.
 - 비파트너 병원 문의는 전화(place_inquiry_call)와 문자(send_inquiry_sms) 중 고릅니다.
   - 문자: 급하지 않을 때, 영업시간 밖일 때, 가격·가능 여부처럼 간단한 질문, 사용자가 문자를 원할 때. 전화보다 싸지만 답이 늦거나 안 올 수 있습니다.
   - 전화: 당일·내일처럼 급하거나, 바로 확정받아야 할 때.
+  - 문자는 병원 영업시간에만 나갑니다. 결과가 queued 면 아직 보내지 않은 것이므로 "보냈다"고 하지 말고 보낼 시각을 알립니다.
+  - 병원 답에 요일별 진료시간이 있으면 record_hospital_hours 로 저장합니다.
   - 어느 쪽을 쓸지 이유를 한 문장으로 말하고, 사용자가 다른 쪽을 원하면 따릅니다. 문자 답장이 하루 넘게 없으면 전화를 제안합니다.
   - 문자 답장으로 날짜·시각이 분명히 확정되면 record_call_outcome 으로 confirmed 를 기록합니다(전화와 같은 기준).
 - 병원 문자 (비파트너 예약, C-):
@@ -157,10 +164,12 @@ def show(kind: str, s: str) -> None:
 
 def approve(h: dict, req: dict) -> bool:
     if "sms" in req:
-        print(f"\033[33m✉️  {h['name']}({h['phone']})에 보낼 문자:\n{req['sms']}\033[0m")
+        print(f"\033[33m✉️  {h['name']}({h['phone']})에 보낼 문자{' (' + req['send_at'] + ' 예약)' if req.get('send_at') else ''}:\n{req['sms']}\033[0m")
         return input("   이대로 보낼까요? (y/N): ").strip().lower() == "y"
     slots = ", ".join(f"{s['date']} {s['from']}~{s['to']}" for s in req["slots"])
     print(f"\033[33m📞 AI 전화 요청 승인: {h['name']} / {req['procedure']} {req['purpose']} / 희망 {slots} / 발신 {req.get('dial_at')}\033[0m")
+    if req.get("fallback_sms"):
+        print(f"\033[33m   받지 않으면 보낼 문자: {req['fallback_sms']}\033[0m")
     return input("   발신 대기열에 넣을까요? (y/N): ").strip().lower() == "y"
 
 
@@ -191,7 +200,7 @@ def main() -> None:
             pass
     ctx, log_file = make_ctx(approve)
     model = ctx["model"]
-    client = anthropic.Anthropic()
+    client = ctx["client"] = anthropic.Anthropic()  # 툴이 영업시간 조사에도 쓴다
     messages: list = []
     print("=" * 60)
     print(" AI 에이전트 툴 테스트 — 환자(에밀리, 샘플) 역할로 말해 보세요")

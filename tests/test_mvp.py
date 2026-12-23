@@ -148,7 +148,7 @@ class Flow(unittest.TestCase):
                                                          "X-Webhook-Signature": compute_signature(SECRET, ts, raw)}, token=None)
 
     def make_request(self, phone="02-1234-5678"):
-        _, h = self.http("POST", "/hospitals", {"name": "A피부과", "phone": phone})
+        _, h = self.http("POST", "/hospitals", {"name": "A피부과", "phone": phone, "open_time": "09:00", "close_time": "18:00"})
         _, r = self.http("POST", "/requests", {**REQ, "hospital_id": h["id"], "slots": [{"date": "2099-01-06", "from": "14:00", "to": "17:00"}]})
         return h["id"], r["id"]
 
@@ -185,12 +185,13 @@ class Flow(unittest.TestCase):
         # 웹훅은 실제 시각을 쓰므로 여기서는 가상 시각으로 직접 반영
         self.worker.on_status({"requestId": "r1", "status": "NO_ANSWER"}, TUE_10)
         self.worker.tick(TUE_10)
-        self.assertEqual(len(self.kat.calls), 1, "10분 뒤에 다시 걸어야 함")
-        later = datetime(2026, 12, 22, 1, 11, tzinfo=timezone.utc)
+        self.worker.tick(datetime(2026, 12, 22, 1, 11, tzinfo=timezone.utc))
+        self.assertEqual(len(self.kat.calls), 1, "오전에 받지 않았으면 오후에 다시 걸어야 함")
+        later = datetime(2026, 12, 22, 5, 0, tzinfo=timezone.utc)  # 14:00 KST
         self.worker.tick(later)
         self.assertEqual(self.kat.calls[1][1], f"mvp-req{rid}-try2")
         self.worker.on_status({"requestId": "r2", "status": "BUSY"}, later)
-        self.worker.tick(datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc))
+        self.worker.tick(datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc))
         self.assertEqual(len(self.kat.calls), 2, "재발신 제한: 최대 2회")
         self.assertEqual(self.http("GET", f"/requests/{rid}")[1]["status"], "failed")
 
@@ -204,6 +205,18 @@ class Flow(unittest.TestCase):
         self.worker.tick(TUE_10)
         got = self.http("GET", f"/requests/{rid2}")[1]
         self.assertEqual((got["status"], self.kat.calls), ("blocked", []), "테스트 모드: 허용 번호 외 발신 금지")
+
+    def test_optout_channel_and_unknown_hours(self):
+        hid, rid = self.make_request()
+        self.assertEqual(self.http("POST", f"/hospitals/{hid}/opt-out", {"channel": "fax"})[0], 400)
+        self.assertEqual(self.http("POST", f"/hospitals/{hid}/opt-out", {"channel": "sms"})[0], 200)
+        self.assertEqual(self.http("POST", f"/requests/{rid}/approve")[0], 200, "문자만 거부하면 전화는 가능")
+        _, h = self.http("POST", "/hospitals", {"name": "B피부과", "phone": "02-1234-5678"})  # 영업시간을 안 준 병원
+        _, r = self.http("POST", "/requests", {**REQ, "hospital_id": h["id"], "slots": [{"date": "2099-01-06", "from": "14:00", "to": "17:00"}]})
+        self.http("POST", f"/requests/{r['id']}/approve")
+        self.worker.tick(TUE_10)
+        got = self.http("GET", f"/requests/{r['id']}")[1]
+        self.assertEqual((got["status"], got["note"]), ("blocked", "영업시간을 확인하지 못함"))
 
     def test_waits_for_hours(self):
         _, rid = self.make_request()
