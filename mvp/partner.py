@@ -13,7 +13,7 @@ from datetime import date, datetime, time
 
 import pymysql
 
-from . import crypto, db, hospitals
+from . import crypto, db, hospitals, images
 from .worker import KST, iso
 
 STATUS_KO = {"requested": "병원 확인 대기", "confirmed": "확정", "alternative": "대안 일정 제안", "canceled": "취소",
@@ -425,6 +425,16 @@ def handle_admin(method: str, path_: str, query: dict, body: dict, dbpath: str, 
             out = {"date": d, "grid": set_slot(dbpath, hid, d, str(body.get("time")), body.get("open") is True)}
             log("update", "slot_overrides", f"{hid}:{d}")
             return 200, out
+        if rest == ["photos"] and method == "GET":
+            return 200, {"photos": images.photos(dbpath, hid), "max": images.MAX_PHOTOS}
+        if rest == ["photos"] and method == "POST":
+            out = images.add_photo(dbpath, hid, body.get("data"), body.get("caption"), body.get("rights") is True, staff["id"])
+            log("create", "hospital_photos", out["id"])
+            return 200, {**out, "photos": images.photos(dbpath, hid)}
+        if len(rest) == 2 and rest[0] == "photos" and rest[1].isdigit() and method == "POST":
+            images.change_photo(dbpath, hid, int(rest[1]), str(body.get("action")))
+            log(str(body.get("action")), "hospital_photos", rest[1])
+            return 200, {"photos": images.photos(dbpath, hid)}
         if rest == ["profile"] and method == "GET":
             return 200, {"profile": profile(dbpath, _partner(dbpath, hid))}
         if rest == ["profile"] and method == "POST":

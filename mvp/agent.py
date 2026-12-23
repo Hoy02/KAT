@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 from . import progress, quotes
 from .agent_data import SAMPLE_PATIENT
-from .agent_tools import TOOLS, execute, unfinished
+from .agent_tools import TOOLS, cards, execute, unfinished
 from .worker import KST
 
 DEFAULT_MODEL = "claude-opus-5-5"  # .env 의 AGENT_MODEL 로 바꿈 (예: claude-haiku-5-5)
@@ -156,7 +156,7 @@ class _Progress:
 
     def __call__(self, code: str, args: dict) -> None:
         line = progress.line(code, args, self.lang)
-        d, key = json.dumps(line, ensure_ascii=False), code in ("open", "read") and line["url"].rstrip("/") or line["text"]
+        d, key = json.dumps(line, ensure_ascii=False), code in ("open", "read") and line["url"].rstrip("/") or line.get("img") or line["text"]
         with self.lock:  # 진료시간과 상세 정보를 동시에 조사한다
             if code in ("research", "find_home") and not self.said:
                 self.said = True
@@ -254,8 +254,8 @@ def run_turn(client, messages: list, ctx: dict, show) -> None:
                 steps("retry", {})
             elif b.name == "search_hospitals" and (found := json.loads(out).get("hospitals")):
                 steps("count", {"n": len(found)})
-            if b.name == "get_hospital_details" and not is_err:
-                show("details", out)
+            for kind, card in cards(b.name, out, ctx) if not is_err else ():  # 이미지 주소는 화면에만 보내고 모델에게는 보내지 않는다
+                show(kind, json.dumps(card, ensure_ascii=False))
             if b.name == "record_price_quote" and not is_err:
                 show("quote", quotes.progress(json.loads(out)))
             ctx["log"]({"tool": b.name, "input": b.input, "output": json.loads(out), "is_error": is_err})
@@ -270,7 +270,7 @@ LABEL = {"think": "💭 판단", "call": "🔧 툴 호출", "result": "   ↳ �
 
 
 def show(kind: str, s: str) -> None:
-    if kind == "details":  # 화면 카드용
+    if kind in ("details", "hospitals"):  # 화면 카드용
         return
     if kind == "step":
         s = json.loads(s)["text"]

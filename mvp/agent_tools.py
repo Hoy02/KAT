@@ -12,7 +12,7 @@ from contextvars import copy_context
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from . import assistant, db, details, homepage, hospitals, hours, mission, partner, prices, quotes, sms, verify
+from . import assistant, db, details, homepage, hospitals, hours, images, mission, partner, prices, quotes, sms, verify
 from .agent_data import AREA_ALIASES, AREA_DONGS
 from .prompt import validate
 from .schedule import KST, iso, next_open
@@ -395,6 +395,11 @@ def get_hospital_details(inp, ctx):
     if h["partner"]:
         raise ToolError("파트너 병원의 상세 정보는 get_hospital_profile 로 확인하세요.")
     h = _with_home(h, ctx)
+    with images.capturing(ctx["db"], h):  # 이 동안 여는 페이지의 화면을 임시로 남긴다
+        return _details(h, inp, ctx)
+
+
+def _details(h, inp, ctx):
     now, args = _now(ctx), (ctx.get("client"), ctx.get("model"), _now(ctx), ctx.get("log"))
     if ctx.get("client"):  # 이미 확인한 홈페이지라도 오래됐으면 공공데이터와 다시 대조 (무료)
         verify.ensure(ctx["db"], h, now, ctx.get("log"))
@@ -862,6 +867,29 @@ FUNCS = {f.__name__: f for f in (start_booking_task, report_clinic_reply, contin
                                  join_waitlist, notify_hospital, get_visit_guide, send_hospital_message, get_hospital_messages, check_hospital_hours,
                                  record_hospital_hours, record_price_quote, check_hospital_prices, get_hospital_details,
                                  record_hospital_fact, escalate_red_flag)}
+
+
+def cards(name: str, out: str, ctx: dict) -> list[tuple[str, dict]]:
+    """툴 결과에 붙일 화면 카드 (종류, 내용). 병원 하나면 상세 카드, 여러 곳이면 목록 카드. 이미지를 못 찾아도 답은 그대로 나간다."""
+    if name not in ("get_hospital_details", "get_hospital_profile", "search_hospitals"):
+        return []
+    d, now = json.loads(out), None
+    try:
+        now = _now(ctx)
+        if name == "search_hospitals":
+            hs = [h for x in d["hospitals"] if (h := hospitals.get(ctx["db"], x["id"]))]
+            if len(hs) < 2:  # 한 곳이면 이어서 상세 카드가 뜬다
+                return []
+            pics = images.many(ctx["db"], hs, now)
+            return [("hospitals", {"hospitals": [{"id": h["id"], "name": h["name"], "area": h["area"], "partner": h["partner"], "images": pics.get(h["id"], [])} for h in hs]})]
+        h = hospitals.get(ctx["db"], d["id"])
+        if name == "get_hospital_profile":
+            pics = images.pick(ctx["db"], h, now, "detail") if h["partner"] else []
+            return [("details", {"name": h["name"], "links": [], "missing": [], "public_record": None, "images": pics})] if pics else []
+        return [("details", {**d, "images": images.pick(ctx["db"], h, now, "detail")})]
+    except Exception as e:
+        print(f"이미지 카드 오류: {type(e).__name__}: {e}")
+        return [("details", d)] if name == "get_hospital_details" else []
 
 
 def execute(name: str, inp: dict, ctx: dict) -> tuple[str, bool]:

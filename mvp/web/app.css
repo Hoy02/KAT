@@ -222,6 +222,28 @@ body { min-height: 100dvh; }
 .detailcard__links a { color: var(--color-accent-deep); }
 .detailcard__links a:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
+/* 병원 이미지: 출처를 늘 함께 적는다 */
+.clinicimg { margin: 0; display: grid; gap: var(--space-2xs); min-width: 0; }
+.clinicimg img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 8px; background: var(--color-paper-3); }
+.clinicimg--capture img { object-position: top; }
+.clinicimg--search img { object-fit: contain; }
+.clinicimg figcaption { font-size: var(--text-xs); color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clinicimg figcaption a { color: inherit; }
+.detailcard__pics { display: flex; gap: var(--space-xs); overflow-x: auto; scroll-snap-type: x proximity; }
+.detailcard__pics .clinicimg { flex: 0 0 100%; scroll-snap-align: start; }
+.detailcard__pics .clinicimg:not(:only-child) { flex-basis: 86%; }
+.detailcard__pics.is-none { display: none; }
+.clinics { flex: none; align-self: stretch; min-width: 0; }
+.clinics__row { display: flex; gap: var(--space-sm); margin: 0; padding: 2px 2px var(--space-sm); list-style: none; overflow-x: auto; scroll-snap-type: x proximity; }
+.clinics__item { flex: 0 0 13rem; scroll-snap-align: start; display: grid; align-content: start; gap: var(--space-3xs); padding: var(--space-sm); border-radius: var(--radius-input); background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); font-size: var(--text-sm); }
+.clinics__item strong { overflow-wrap: anywhere; }
+.clinics__item .btn { margin-top: var(--space-xs); justify-self: start; }
+.clinics__pic { margin-bottom: var(--space-2xs); }
+.clinics__pic.is-none { aspect-ratio: 16 / 10; border-radius: 8px; background: var(--color-paper-3); }
+.trail__shot { display: block; width: 9rem; margin-top: var(--space-2xs); border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px var(--color-rule); }
+.trail__shot img { display: block; width: 100%; height: auto; }
+.trail__shot:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
 /* map card */
 .mapcard { flex: none; align-self: flex-start; width: min(100%, 28rem); overflow: hidden; border-radius: var(--radius-input); background: var(--color-paper); box-shadow: 0 0 0 1px var(--color-rule); }
 .mapcard__map { height: 14rem; background: var(--color-paper-3); }

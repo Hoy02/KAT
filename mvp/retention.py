@@ -29,6 +29,7 @@ def purge(path: str, today: date | None = None) -> dict:
                                         "WHERE b.starts_at < ?", cutoff).rowcount,
         "conversations": db.run(path, "DELETE FROM conversations WHERE updated_at < ?",
                                 (today - timedelta(days=days("CHAT_RETAIN_DAYS"))).isoformat()).rowcount,
+        "page_captures": db.run(path, "DELETE FROM page_captures WHERE expires_at <= UTC_TIMESTAMP()").rowcount,
         "health_profiles": db.run(path, "DELETE FROM health_profiles WHERE retain_until < ?", today.isoformat()).rowcount,
     }
     for table, n in out.items():

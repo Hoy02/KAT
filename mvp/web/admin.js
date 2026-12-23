@@ -314,7 +314,56 @@ ROWS.guides = (r = {}) => `<tr><td><select aria-label="보낼 시점" name="when
 const guidesEmpty = () => { $("#guides-empty").hidden = !!$("#rows-guides tr"); };
 const form = $("#profile"), pmsg = $("#profile-msg");
 
+// 병원 사진: 고르는 즉시가 아니라 '사진 올리기'를 누를 때 올라가고, 아래 병원 정보의 저장과는 따로다
+let photoMax = 8;
+function renderPhotos(list) {
+  $("#photos").innerHTML = list.map((p, i) => `<li><img src="/photos/${p.id}" alt="${esc(p.caption || `병원 사진 ${i + 1}`)}" width="${p.width}" height="${p.height}" loading="lazy">
+    <span>${i ? "" : "<strong>대표 사진</strong> "}${esc(p.caption)}</span>
+    <div class="acts">${i ? `<button type="button" class="btn" data-photo="${p.id}" data-act="cover">대표로</button>` : ""}
+    <button type="button" class="btn btn--quiet" data-photo="${p.id}" data-act="delete" aria-label="사진 지우기: ${esc(p.caption || `병원 사진 ${i + 1}`)}">지우기</button></div></li>`).join("");
+  $("#photos-empty").hidden = list.length > 0;
+  $("#photo-form button").disabled = list.length >= photoMax;
+}
+async function loadPhotos() {
+  try { const d = await api(`${st.hid}/photos`); photoMax = d.max; renderPhotos(d.photos); }
+  catch (e) { $("#photo-msg").textContent = `사진을 불러오지 못했습니다: ${e.message}`; }
+}
+$("#photos").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-photo]");
+  if (!b) return;
+  if (b.dataset.act === "delete" && !b.dataset.sure) {  // 되돌릴 수 없어 한 번 더 누르게 한다
+    b.dataset.sure = "1";
+    b.textContent = "정말 지우기";
+    setTimeout(() => { delete b.dataset.sure; b.textContent = "지우기"; }, 4000);
+    return;
+  }
+  try { renderPhotos((await api(`${st.hid}/photos/${b.dataset.photo}`, { action: b.dataset.act })).photos); }
+  catch (err) { $("#photo-msg").textContent = err.message; }
+});
+$("#photo-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, msg = $("#photo-msg"), btn = $("button", e.target), files = [...f.files.files];
+  if (!files.length) return (msg.textContent = "올릴 사진을 골라 주세요", f.files.focus());
+  if (!f.rights.checked) return (msg.textContent = "사진 사용 권한을 확인하고 체크해 주세요", f.rights.focus());
+  const big = files.find((x) => x.size > 8 * 1024 * 1024);
+  if (big) return (msg.textContent = `${big.name} 은 8MB가 넘습니다`);
+  btn.disabled = true;
+  let done = 0;
+  try {
+    for (const file of files) {
+      msg.textContent = `올리는 중 (${done + 1}/${files.length})`;
+      const data = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.onerror = no; r.readAsDataURL(file); });
+      renderPhotos((await api(`${st.hid}/photos`, { data, caption: f.caption.value, rights: true })).photos);
+      done += 1;
+    }
+    e.target.reset();
+    msg.textContent = `${done}장을 올렸습니다. 환자에게 보이는 병원 카드에 바로 나옵니다.`;
+  } catch (err) { msg.textContent = `${done ? `${done}장을 올린 뒤 멈췄습니다: ` : ""}${err.message}`; }
+  finally { btn.disabled = $("#photos").children.length >= photoMax; }
+});
+
 async function loadProfile() {
+  loadPhotos();
   try {
     const { profile: p } = await api(`${st.hid}/profile`);
     $("#rows-procedures").innerHTML = p.procedures.map((n) => ROWS.procedures({ name: n, price: p.prices[n], note: p.notes[n] })).join("");

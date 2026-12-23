@@ -8,10 +8,12 @@ import base64
 import ipaddress
 import re
 import socket
+from contextvars import ContextVar
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 BOT = "KATHoursBot"
+on_page: ContextVar = ContextVar("on_page", default=None)  # 페이지를 다 열었을 때 부를 것 (page, url). images.capturing 이 화면을 남긴다
 WIDTH, TILE, STEP = 1280, 1200, 1000  # 화면 폭, 한 장 높이, 다음 장까지 간격(200px 겹쳐 표가 잘리지 않게)
 MAX_PARTS, SHOTS = 40, 3              # 페이지를 나누는 최대 장수, 한 번에 돌려주는 장수
 TEXT_LIMIT = 8000
@@ -140,6 +142,11 @@ class Viewer:
         self._settle(3000)
         if not self._allowed(page.url):
             raise BrowserError("이동한 사이트가 자동 수집을 막아 두어(robots.txt) 읽지 않습니다")
+        if hook := on_page.get():
+            try:
+                hook(page, url)
+            except Exception as e:  # 화면을 못 남겨도 조사는 계속한다
+                print(f"화면 캡처 실패: {type(e).__name__}")
         info = page.evaluate(_LAYOUT, self.key)
         texts = []
         for f in page.frames:

@@ -346,7 +346,7 @@ def save(path: str, h: dict, found: list[dict], chans: dict, now: datetime) -> N
     """홈페이지에서 찾은 것으로 바꾼다. 병원이 직접 답한 항목은 지킨다. 아무것도 못 읽었으면 전에 알던 것을 지우지 않는다."""
     old = rows(path, h["id"])
     said = {f for f, r in old.items() if r["source"] in ("call", "sms") and now - datetime.fromisoformat(r["checked_at"]) < SAID}
-    stmts = [("DELETE FROM hospital_facts WHERE hospital_id = ? AND source = 'web' AND field NOT IN ('_home', '_treats')", h["id"])] if found or chans else []
+    stmts = [("DELETE FROM hospital_facts WHERE hospital_id = ? AND source = 'web' AND field NOT IN ('_home', '_treats', '_og')", h["id"])] if found or chans else []
     new = [(g["field"], g["value"], g["quote"], g["url"]) for g in found] + [(k, v, why, h["homepage"]) for k, (v, why) in chans.items()]
     stmts += [(_PUT, h["id"], f, v[:1000], q[:1500], "web", u[:500], iso(now)) for f, v, q, u in new if f not in said]
     db.batch(path, stmts + [(_PUT, h["id"], TRIED, VERSION if found else VERSION + ":none", "", "web", "", iso(now))])

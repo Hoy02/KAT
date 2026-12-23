@@ -7,6 +7,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import assistant, auth, db, followup, mission, partner, resolve, retention, sms, users
+from . import assistant, auth, db, followup, images, mission, partner, resolve, retention, sms, users
 from .agent import make_ctx, run_turn, undo_sent, user_message
 from .agent_data import SAMPLE_PATIENT
 from .worker import KST
@@ -181,9 +182,13 @@ class Hub:
             return [s for s in self.sessions.values() if time.monotonic() - s.seen_at < ONLINE]
 
     def watch(self) -> None:
+        swept = 0.0
         while True:
             time.sleep(EVENT_POLL)
             try:
+                if time.monotonic() - swept > 600 or not swept:  # 기한이 지난 화면 캡처를 지운다
+                    swept = time.monotonic()
+                    images.purge(self.ctx["db"])
                 followup.tick(self.ctx["db"], self.ctx["clock"]())
                 if os.getenv("SMS_MODE") != "kat":  # 모의 문자는 여기서 테스트 시계로, 실제 문자는 mvp.server 작업자만 보낸다
                     sms.flush(self.ctx["db"], self.ctx["clock"]())
@@ -220,16 +225,22 @@ def make_handler(hub: Hub):
                 self.send_header("Set-Cookie", f"admin={cookie}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age={auth.SESSION_TTL if cookie else 0}")
             if member is not None:  # 회원 로그인 유지. 빈 문자열이면 지운다
                 self.send_header("Set-Cookie", f"member={member}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={auth.MEMBER_DAYS * 86400 if member else 0}")
-            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Type", ctype if ctype.startswith("image/") else f"{ctype}; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
         def body(self) -> dict:
+            limit = 20_000
+            if re.fullmatch(r"/api/admin/\d+/photos", self.path) and self.staff():  # 사진 올리기만, 로그인한 병원만 크게 받는다
+                limit = images.MAX_UPLOAD * 4 // 3 + 2000
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                d = json.loads(self.rfile.read(n) or b"{}") if 0 < n <= 20_000 else {}
+                if n > limit:  # 읽지 않은 본문을 다음 요청으로 착각하지 않게 연결을 끊는다
+                    self.close_connection = True
+                d = json.loads(self.rfile.read(n) or b"{}") if 0 < n <= limit else {}
                 return d if isinstance(d, dict) else {}
             except (ValueError, json.JSONDecodeError):
                 return {}
@@ -281,10 +292,16 @@ def make_handler(hub: Hub):
             if path in FILES:
                 name, ctype = FILES[path]
                 return self.send(200, (STATIC / name).read_bytes(), ctype)
+            if m := re.fullmatch(r"/photos/(\d{1,18})", path):  # 파트너 병원이 공개용으로 올린 사진
+                jpeg = images.photo(hub.ctx["db"], int(m[1]))
+                return self.send(200, jpeg, "image/jpeg") if jpeg else self.send(404, {"error": "없는 사진"})
             q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
             if path.startswith("/api/admin/"):
                 return self.admin("GET", path, q, {})
             s = self.me()
+            if path.startswith("/api/captures/"):
+                jpeg = images.capture(hub.ctx["db"], path.rsplit("/", 1)[1]) if s else None
+                return self.send(200, jpeg, "image/jpeg") if jpeg else self.send(404, {"error": "만료됐거나 없는 화면"})
             if path == "/api/state":
                 patient = s.ctx["patient"] if s else SAMPLE_PATIENT
                 return self.send(200, {"now": hub.ctx["clock"]().strftime("%Y-%m-%d %H:%M"), "shifted": hub.offset > timedelta(0),

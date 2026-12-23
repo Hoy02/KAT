@@ -5,7 +5,7 @@
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
-DROP TABLE IF EXISTS mission_contacts, missions, audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
+DROP TABLE IF EXISTS page_captures, hospital_photos, mission_contacts, missions, audit_log, followups, agent_events, hospital_messages, calls, price_quotes, price_checks, call_requests,
   notices, waitlist, slot_overrides, slot_rules, booking_answers, booking_events, bookings,
   hospital_staff, partner_settings, doctors, hospital_procedures, procedures, contact_optouts, hospital_registry, hospital_checks, verify_queue, resolve_steps, hospital_facts, hospital_hours_info, hospital_hours, hospitals,
   user_memories, chat_events, conversations, user_sessions, health_profiles, consents, user_logins, users;
@@ -167,6 +167,33 @@ CREATE TABLE hospital_facts (
   PRIMARY KEY (hospital_id, field),
   CONSTRAINT fk_fact_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='병원 상세 정보 (오시는 길, 의료진, 예약 링크 …)';
+
+CREATE TABLE hospital_photos (
+  id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  position      SMALLINT NOT NULL DEFAULT 0,        -- 가장 작은 것이 대표 사진
+  caption       VARCHAR(60) NOT NULL DEFAULT '',
+  width         SMALLINT UNSIGNED NOT NULL,
+  height        SMALLINT UNSIGNED NOT NULL,
+  jpeg          MEDIUMBLOB NOT NULL,                -- 다시 인코딩해 위치 정보 등 메타데이터를 뺀 것
+  uploaded_by   BIGINT UNSIGNED NULL,               -- 사용 권한을 확인하고 올린 병원 관리자
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_photo_hospital (hospital_id, position, id),
+  CONSTRAINT fk_photo_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='파트너 병원이 올린 사진';
+
+CREATE TABLE page_captures (
+  token         CHAR(32) PRIMARY KEY,               -- 추측할 수 없는 주소
+  hospital_id   BIGINT UNSIGNED NOT NULL,
+  url           VARCHAR(500) NOT NULL,
+  is_home       BOOLEAN NOT NULL,                   -- 홈페이지 첫 화면 (병원 카드의 대체 이미지로 씀)
+  jpeg          MEDIUMBLOB NOT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at    DATETIME NOT NULL,
+  KEY ix_capture_expiry (expires_at),
+  KEY ix_capture_hospital (hospital_id, is_home, expires_at),
+  CONSTRAINT fk_capture_hospital FOREIGN KEY (hospital_id) REFERENCES hospitals(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 가 연 병원 페이지의 화면 (CAPTURE_HOURS 뒤 삭제)';
 
 CREATE TABLE hospital_checks (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

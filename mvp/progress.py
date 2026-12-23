@@ -59,6 +59,7 @@ STEPS = {
     "home": ("병원 홈페이지 찾음, 다음부터 쓰도록 저장: {page}", "Found and saved the clinic's website: {page}"),
     "no_home": ("공식 홈페이지를 찾지 못함", "Could not find an official website"),
     "open": ("페이지 열기: {page}", "Opening page: {page}"),
+    "shot": ("화면 확인", "Viewed the page"),
     "read": ("페이지 읽기: {page}", "Reading page: {page}"),
     "web": ("웹 검색: {query}", "Searching the web: {query}"),
     "write": ("{topic}: 읽은 내용 정리", "Putting {topic} together"),
@@ -100,7 +101,7 @@ def line(code: str, args: dict, lang: str) -> dict:
         a["page"] = a["page"] or HOME[i]
     a["names"] = f" ({', '.join(a['names'])})" if a.get("names") else ""
     text = STEPS[code][i].format(**{k: str(v)[:160] for k, v in a.items()})
-    return {"text": text[:1].upper() + text[1:], **({"url": a["url"]} if a.get("url") else {})}
+    return {"text": text[:1].upper() + text[1:], **({k: a[k] for k in ("url", "img") if a.get(k)})}
 
 
 def page(url: str, opened: list[dict] = ()) -> str:
